@@ -1,9 +1,15 @@
 # Rapport de TP – CI/CD M1
 
-Nom(s) : Ben Youcef GHANEM (@kisat0), Etem S (@Etem-Source), Serunthi SUPPIAH (@SerunthiS)
+Nom(s) : Ben … (@kisat0), … (@compte-2), … (@compte-3)
 Dépôt : https://github.com/Kisat0/vincitasks
 
 ## Jour 1 – Contrôle des changements et premier pipeline
+
+- Vérification locale (lint et tests) :
+
+  ![pytest : 9 tests passent](docs/captures/etape1-pytest-ok.png)
+
+  ![ruff : All checks passed](docs/captures/etape1-ruff-ok.png)
 
 - Règles de protection choisies et justification :
 
@@ -15,8 +21,8 @@ Dépôt : https://github.com/Kisat0/vincitasks
   | Dismiss stale pull request approvals | Une approbation ne couvre que le code relu : tout nouveau commit invalide l'accord donné. |
   | Require review from Code Owners | Les responsables du code concerné doivent valider toute modification, notamment sur le pipeline CI. |
   | Require conversation resolution | Une remarque de revue ne peut pas être ignorée : elle doit être traitée avant fusion. |
-  | Require status checks to pass (Lint + Test 3.11 + Test 3.12) | Une PR qui casse le lint ou les tests ne peut pas être fusionnée. |
-  | Require branches to be up to date | Les checks sont rejoués sur la dernière version de main, ce qui évite qu'une fusion casse main alors que la PR était verte. |
+  | Require status checks to pass (étape 12) | Une PR qui casse le lint ou les tests ne peut pas être fusionnée. |
+  | Require branches to be up to date (étape 12) | Les checks sont rejoués sur la dernière version de main, ce qui évite qu'une fusion casse main alors que la PR était verte. |
   | Bypass list vide | Personne, administrateur compris, ne peut contourner les règles. |
 
   Organisation : démarré en solo (0 approbation, Code Owners désactivé, car GitHub interdit à
@@ -24,30 +30,50 @@ Dépôt : https://github.com/Kisat0/vincitasks
   revue Code Owners activée. La PR « priorite » a été fusionnée avant ce changement ; elle a
   été relue en commentaire.
 
-  CODEOWNERS : toute l'équipe est propriétaire du code ; seul @kisat0 est propriétaire de
-  `.github/workflows/`, pour que toute modification du pipeline soit validée par le
-  responsable CI. Le modèle de PR impose une description structurée (pourquoi, quoi, comment
-  tester, impact sécurité).
+  CODEOWNERS : toute l'équipe est propriétaire du code. Le dossier `.github/workflows/` a deux
+  propriétaires (@kisat0 et @compte-2) : avec la revue Code Owners obligatoire, un propriétaire
+  unique ne pourrait pas faire valider ses propres modifications du pipeline. Le modèle de PR
+  impose une description structurée (pourquoi, quoi, comment tester, impact sécurité).
 
 - Preuve du refus de push direct (capture) :
 
   ![Push direct refusé](docs/captures/etape4-push-refuse.png)
 
-- Durée du pipeline avant / après cache :
+- PR « priorite » : branche `feat/priorite-taches`, commits Conventional Commits (`feat:`,
+  `test:`), champ `priorite` (basse / normale / haute, défaut normale) validé côté API
+  (400 si invalide), 3 tests ajoutés (défaut, valeur valide, valeur invalide refusée).
 
-  | Mesure | Durée |
-  |---|---|
-  | Job complet, premier pipeline | … |
-  | `pip install` sans cache | … |
-  | `pip install` avec cache, 1er passage | … |
-  | `pip install` avec cache, 2e passage | … |
+- Premier pipeline (étape 8) :
+  - Durée totale du workflow : 14 s (exécution CI #2, PR #6) ; durée du job `test` : 10 s.
 
-  Analyse : …
+    ![Durée du workflow](docs/captures/etape8-duree-job.png)
+
+  - Durée de `pip install` : 3 s, soit environ 30 % du job. C'est l'étape la plus longue :
+    toutes les dépendances (Flask, Werkzeug, PyYAML, pytest, ruff…) sont téléchargées à
+    chaque exécution, car le runner démarre vierge.
+
+    ![Durée de pip install](docs/captures/etape8-duree-pip-install.png)
+
+  - Détail des étapes du job (checkout 1 s, setup-python 0 s, ruff 0 s, pytest 1 s) :
+
+    ![Étapes du job](docs/captures/etape8-vue-jobs.png)
 
 - Analyse de l'échec volontaire (étape 9) :
   - Délai entre le push et la détection de l'échec : …
   - Ligne des logs indiquant la cause : …
   - Pourquoi ce délai compte : …
+
+  ![Test cassé](docs/captures/etape9-test-casse.png)
+
+- Durée du pipeline avant / après cache :
+
+  | Mesure | Durée `pip install` |
+  |---|---|
+  | Sans cache | 3 s |
+  | Avec cache, 1er passage | … |
+  | Avec cache, 2e passage | … |
+
+  Analyse : …
 
 - Preuve du blocage d'une PR en échec (étape 12) :
 
@@ -61,6 +87,10 @@ Dépôt : https://github.com/Kisat0/vincitasks
     a provoqué une `OperationalError: no such column` dans les tests.
   - Commit créé par erreur sur une branche nommée `tests/test_tasks.py` ; récupéré sur
     `feat/priorite-taches` avec `git cherry-pick`, puis branche supprimée.
+  - Un défaut de lint (W292, saut de ligne final manquant) est arrivé sur main avec la PR
+    « priorite », fusionnée avant la mise en place de la CI. Le premier pipeline l'a détecté
+    en 8 secondes ; il a été corrigé par un commit `style:`. C'est exactement le risque que la
+    CI obligatoire couvre.
   - Python 3.13 en local alors que le projet cible 3.11/3.12 ; la matrice CI couvre les deux
     versions cibles.
 
