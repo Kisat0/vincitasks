@@ -271,16 +271,50 @@ au même titre que la revue. Le test a ensuite été rétabli par `git revert`.
   comme second propriétaire.
 - Python 3.13 en local alors que le projet cible 3.11/3.12 ; la matrice CI couvre les deux
   versions cibles.
-- `docker pull` de l'image échoue sur Mac Apple Silicon (`no matching manifest for
-  linux/arm64`) : l'image n'est construite que pour `linux/amd64`. Le digest a été lu avec
-  `docker buildx imagetools inspect`, sans télécharger l'image. Pour supporter ARM, il
-  faudrait ajouter `platforms: linux/amd64,linux/arm64` au build.
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
+### Synthèse
+
+| Objectif | Mise en œuvre | Preuve |
+|---|---|---|
+| Image Docker | Multi-stage, `python:3.12-slim`, non root (UID 10001), gunicorn, `APP_VERSION`, `HEALTHCHECK` | Dockerfile ci-dessous, captures étape 2 |
+| Publication | GHCR, tags `sha-<commit>` et semver, cache de build `type=gha` | Captures étapes 3 et 4 |
+| Permissions minimales | `permissions: {}` par défaut, droits accordés job par job, aucun secret en clair | Workflows complets ci-dessous |
+| Environnements | Recette automatique, production avec approbation obligatoire et sans contournement | Captures étapes 5 et 7 |
+| Déploiement | Par digest, test de fumée vérifiant la version, résumé traçable | Captures étape 7 |
+| Release | `v1.1.0` publiée automatiquement après la production | Captures étape 8 |
+| Retour arrière | Workflow manuel avec approbation, restauration de la 1.0.0 en 2 min 24 s | Captures étape 10 |
+
 ### Étapes 1 et 2 – Dockerfile et test local
 
-Exigences couvertes par le `Dockerfile` :
+`Dockerfile` :
+
+    # Étape 1 : installation des dépendances
+    FROM python:3.12-slim AS build
+    WORKDIR /app
+    COPY requirements.txt .
+    RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+    # Étape 2 : image finale
+    FROM python:3.12-slim
+    ARG APP_VERSION=dev
+    ENV APP_VERSION=${APP_VERSION} \
+        VINCITASKS_DB=/tmp/vincitasks.db \
+        PYTHONDONTWRITEBYTECODE=1 \
+        PYTHONUNBUFFERED=1
+    WORKDIR /app
+    COPY --from=build /install /usr/local
+    COPY app ./app
+    COPY wsgi.py .
+    RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin vincitasks
+    USER 10001
+    EXPOSE 8000
+    HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+      CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=2).status == 200 else 1)"
+    CMD ["gunicorn", "-b", "0.0.0.0:8000", "wsgi:app"]
+
+Exigences couvertes :
 - multi-stage : l'étape `build` installe les dépendances dans `/install`, l'image finale ne
   copie que ce dossier (ni pip ni cache de build dans l'image livrée) ;
 - image de base `python:3.12-slim` ;
@@ -292,8 +326,9 @@ Exigences couvertes par le `Dockerfile` :
 - base SQLite dans `/tmp` (`VINCITASKS_DB=/tmp/vincitasks.db`) ;
 - `HEALTHCHECK` sur `/health`, écrit en Python car l'image slim ne contient pas `curl`.
 
-Le `.dockerignore` exclut `.git`, `.venv`, `tests`, `*.db` et les fichiers de travail, pour
-ne pas embarquer de code inutile ni de données locales dans l'image.
+Le `.dockerignore` exclut `.git`, `.github`, `.venv`, `tests`, `*.db`, `docs` et les fichiers
+de travail (`__pycache__`, `.pytest_cache`, `rapport-tests.xml`), pour ne pas embarquer de
+code inutile ni de données locales dans l'image.
 
 | Image | Taille sur disque | Taille compressée |
 |---|---|---|
@@ -314,7 +349,142 @@ l'utilisateur non root `vincitasks` (UID 10001).
 
 ### Étape 3 – Publication de l'image depuis le pipeline
 
-Workflow `.github/workflows/cd.yml`, déclenché sur push dans main et sur les tags `v*.*.*`.
+Workflow `.github/workflows/cd.yml`, déclenché sur push dans main et sur les tags `v*.*.*`
+(version finale, après les étapes 6 et 8) :
+
+    name: CD
+
+    on:
+      push:
+        branches: [main]
+        tags: ["v*.*.*"]
+
+    permissions: {}
+
+    jobs:
+      image:
+        name: Image
+        runs-on: ubuntu-latest
+        permissions:
+          contents: read
+          packages: write
+        outputs:
+          version: ${{ steps.meta.outputs.version }}
+          image: ${{ steps.ref.outputs.image }}
+        steps:
+          - uses: actions/checkout@v4
+
+          - uses: docker/setup-buildx-action@v3
+
+          - uses: docker/login-action@v3
+            with:
+              registry: ghcr.io
+              username: ${{ github.actor }}
+              password: ${{ secrets.GITHUB_TOKEN }}
+
+          - id: meta
+            uses: docker/metadata-action@v5
+            with:
+              images: ghcr.io/${{ github.repository }}
+              tags: |
+                type=sha
+                type=semver,pattern={{version}}
+
+          - id: build
+            uses: docker/build-push-action@v6
+            with:
+              context: .
+              push: true
+              tags: ${{ steps.meta.outputs.tags }}
+              labels: ${{ steps.meta.outputs.labels }}
+              build-args: |
+                APP_VERSION=${{ steps.meta.outputs.version }}
+              cache-from: type=gha
+              cache-to: type=gha,mode=max
+
+          - id: ref
+            name: Référence immuable de l'image
+            env:
+              DIGEST: ${{ steps.build.outputs.digest }}
+            run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      deploy-recette:
+        name: Déploiement recette
+        needs: image
+        runs-on: ubuntu-latest
+        environment: recette
+        permissions:
+          contents: read
+          packages: read
+        steps:
+          - uses: actions/checkout@v4
+
+          - uses: docker/login-action@v3
+            with:
+              registry: ghcr.io
+              username: ${{ github.actor }}
+              password: ${{ secrets.GITHUB_TOKEN }}
+
+          - name: Déployer par digest
+            run: bash scripts/deploy.sh recette "${{ needs.image.outputs.image }}"
+
+          - name: Test de fumée
+            run: bash scripts/smoke-test.sh "${{ needs.image.outputs.version }}"
+
+      deploy-production:
+        name: Déploiement production
+        needs: [image, deploy-recette]
+        runs-on: ubuntu-latest
+        environment: production
+        permissions:
+          contents: read
+          packages: read
+        steps:
+          - uses: actions/checkout@v4
+
+          - uses: docker/login-action@v3
+            with:
+              registry: ghcr.io
+              username: ${{ github.actor }}
+              password: ${{ secrets.GITHUB_TOKEN }}
+
+          - name: Déployer par digest
+            run: bash scripts/deploy.sh production "${{ needs.image.outputs.image }}"
+
+          - name: Test de fumée
+            run: bash scripts/smoke-test.sh "${{ needs.image.outputs.version }}"
+
+          - name: Résumé du déploiement
+            env:
+              IMAGE: ${{ needs.image.outputs.image }}
+              VERSION: ${{ needs.image.outputs.version }}
+            run: |
+              {
+                echo "## Déploiement en production"
+                echo ""
+                echo "| Élément | Valeur |"
+                echo "|---|---|"
+                echo "| Image | \`${IMAGE}\` |"
+                echo "| Version | ${VERSION} |"
+                echo "| Commit | \`${GITHUB_SHA}\` |"
+                echo "| Auteur | ${GITHUB_ACTOR} |"
+              } >> "$GITHUB_STEP_SUMMARY"
+
+      release:
+        name: Release
+        needs: deploy-production
+        if: startsWith(github.ref, 'refs/tags/v')
+        runs-on: ubuntu-latest
+        permissions:
+          contents: write
+        steps:
+          - uses: actions/checkout@v4
+
+          - name: Créer la release GitHub
+            run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
+            env:
+              GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
 Job `image` :
 - permissions limitées à `contents: read` et `packages: write`, avec `permissions: {}` au
   niveau du workflow pour tout refuser par défaut ;
@@ -331,7 +501,8 @@ Job `image` :
 ### Étape 4 – Première version
 
 Tag annoté `v1.0.0` poussé sur main. L'image est publiée sur GHCR avec les tags `1.0.0` et
-`sha-xxxxxxx`.
+`sha-7fd8f58`. `docker/metadata-action` ajoute aussi automatiquement le tag `latest` lors
+d'une version semver ; il n'est pas utilisé pour les déploiements, qui se font par digest.
 
 Digest de l'image 1.0.0 :
 `sha256:34f7871287063b9faf165c430a7ffd6e733501c955735558e6829bdd792b8cd3`
@@ -378,13 +549,14 @@ Scripts :
   éviter un échec sur le runner Linux si un fichier est édité sous Windows. Les scripts sont
   appelés avec `bash scripts/...`, sans dépendre du droit d'exécution.
 
-Workflow `cd.yml`, trois jobs enchaînés :
+Jobs du workflow `cd.yml` :
 
 | Job | Dépend de | Environnement | Permissions |
 |---|---|---|---|
 | `image` | – | – | `contents: read`, `packages: write` |
 | `deploy-recette` | `image` | `recette` | `contents: read`, `packages: read` |
 | `deploy-production` | `image`, `deploy-recette` | `production` | `contents: read`, `packages: read` |
+| `release` (tags uniquement) | `deploy-production` | – | `contents: write` |
 
 - Le job `image` expose deux sorties : la version (`steps.meta.outputs.version`) et la
   référence immuable `ghcr.io/kisat0/vincitasks@sha256:...`, construite à partir du digest
@@ -423,7 +595,9 @@ fumée et publie un résumé traçable : image, version, commit et auteur.
 | Version | `sha-e40b5b8` |
 | Commit | `e40b5b839f7a6c0922374de05351c5ed5492deca` |
 | Auteur | Kisat0 |
-| Approbation |
+| Approbation | @Etem-Source |
+
+![Résumé du déploiement en production](docs/captures/j2-etape7-resume-deploiement.png)
 
 ### Étape 8 – Release automatique
 
@@ -436,8 +610,9 @@ Job `release` ajouté au workflow CD :
 - `gh release create --generate-notes --verify-tag` : notes générées à partir des PR
   fusionnées, et échec si le tag n'existe pas.
 
-Version `v1.1.0` publiée : image `1.1.0` construite, déployée en recette puis en production
-après approbation, et release GitHub créée automatiquement.
+Version `v1.1.0` publiée : image `1.1.0` construite (25 s), déployée en recette (14 s) puis
+en production après approbation (15 s), et release GitHub créée automatiquement (7 s).
+La durée totale de 5 min 19 s inclut le temps d'attente de l'approbation.
 
 Justification semver : la version 1.1.0 apporte, par rapport au code de départ, le champ
 `priorite`. C'est une fonctionnalité nouvelle et rétrocompatible : le champ est optionnel
@@ -450,10 +625,9 @@ compatibilité un incrément majeur (2.0.0).
 Remarque : dans ce dépôt, le tag v1.0.0 a été posé après la fusion de la PR « priorite ».
 Les images 1.0.0 et 1.1.0 contiennent donc le même code applicatif ; elles ne diffèrent que
 par leur numéro de version. Dans un flux normal, v1.0.0 aurait été posé sur le code de départ,
-avant la fonctionnalité.
-
-Les notes générées automatiquement le confirment : entre v1.0.0 et v1.1.0, seules les PR #12,
-#13 et #14 (pipeline de déploiement et documentation) ont été fusionnées.
+avant la fonctionnalité. Les notes générées automatiquement le confirment : entre v1.0.0 et
+v1.1.0, seules les PR #12, #13 et #14 (pipeline de déploiement et documentation) ont été
+fusionnées.
 
 ![Release v1.1.0](docs/captures/j2-etape8-release.png)
 
@@ -461,8 +635,85 @@ Les notes générées automatiquement le confirment : entre v1.0.0 et v1.1.0, se
 
 ### Étape 9 – Workflow de retour arrière
 
-Workflow `.github/workflows/rollback.yml`, déclenché manuellement (`workflow_dispatch`) avec une
-entrée obligatoire `version` :
+`.github/workflows/rollback.yml` :
+
+    name: Rollback production
+
+    on:
+      workflow_dispatch:
+        inputs:
+          version:
+            description: "Version à redéployer (ex. 1.0.0)"
+            required: true
+            type: string
+
+    permissions: {}
+
+    jobs:
+      rollback:
+        name: Rollback production
+        runs-on: ubuntu-latest
+        environment: production
+        permissions:
+          contents: read
+          packages: read
+        steps:
+          - uses: actions/checkout@v4
+
+          - name: Valider le format de la version
+            env:
+              VERSION: ${{ inputs.version }}
+            run: |
+              if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "::error::Version invalide : '${VERSION}' (format attendu : X.Y.Z)"
+                exit 1
+              fi
+
+          - uses: docker/login-action@v3
+            with:
+              registry: ghcr.io
+              username: ${{ github.actor }}
+              password: ${{ secrets.GITHUB_TOKEN }}
+
+          - name: Tirer l'image demandée
+            id: img
+            env:
+              VERSION: ${{ inputs.version }}
+            run: |
+              IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
+              if ! docker pull "$IMAGE"; then
+                echo "::error::L'image ${IMAGE} n'existe pas sur GHCR"
+                exit 1
+              fi
+              DIGEST_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+              echo "image=${DIGEST_REF}" >> "$GITHUB_OUTPUT"
+
+          - name: Déployer
+            env:
+              IMAGE: ${{ steps.img.outputs.image }}
+            run: bash scripts/deploy.sh production "$IMAGE"
+
+          - name: Test de fumée
+            env:
+              VERSION: ${{ inputs.version }}
+            run: bash scripts/smoke-test.sh "$VERSION"
+
+          - name: Résumé du retour arrière
+            env:
+              IMAGE: ${{ steps.img.outputs.image }}
+              VERSION: ${{ inputs.version }}
+            run: |
+              {
+                echo "## Retour arrière en production"
+                echo ""
+                echo "| Élément | Valeur |"
+                echo "|---|---|"
+                echo "| Version restaurée | ${VERSION} |"
+                echo "| Image | \`${IMAGE}\` |"
+                echo "| Déclenché par | ${GITHUB_ACTOR} |"
+              } >> "$GITHUB_STEP_SUMMARY"
+
+- déclenché manuellement (`workflow_dispatch`) avec une entrée obligatoire `version` ;
 - exécuté dans l'environnement `production` : un retour arrière est une mise en production
   comme une autre, il exige donc la même approbation ;
 - validation du format de la version (`X.Y.Z`) avant toute utilisation : on ne fait pas
@@ -486,14 +737,20 @@ Scénario : la version 1.1.0 est déclarée défectueuse par le support, il faut
 | Test de fumée réussi (version 1.0.0 servie) | 15:17:24 |
 
 Temps de restauration mesuré : environ 2 min 24 s, de la décision au test de fumée réussi.
-L'exécution du workflow elle-même a duré 1 min 13 s, approbation comprise.
+L'exécution du workflow a duré 1 min 13 s, approbation comprise ; le job de retour arrière
+lui-même a duré 15 s.
+
+Le digest de l'image restaurée
+(`sha256:34f7871287063b9faf165c430a7ffd6e733501c955735558e6829bdd792b8cd3`) est identique à
+celui relevé pour la version 1.0.0 à l'étape 4 : c'est bien l'image d'origine, octet pour
+octet, qui a été redéployée. C'est tout l'intérêt de tracer les déploiements par digest.
 
 Lecture des logs : la première requête du test de fumée a échoué (`Connection reset by peer`),
 car gunicorn démarrait encore. Le script a réessayé deux secondes plus tard et l'application a
 répondu avec la bonne version. La boucle de 20 tentatives évite ainsi un faux échec au démarrage.
 
-Analyse : la partie technique (pull, déploiement, test) prend une vingtaine de secondes.
-L'essentiel du temps est humain : lancer le workflow et obtenir l'approbation.
+Analyse : la partie technique (pull, déploiement, test) prend 15 s. L'essentiel du temps est
+humain : lancer le workflow et obtenir l'approbation.
 
 Pistes pour réduire ce temps :
 - Pré-autoriser le retour arrière vers une version déjà validée en production : par exemple
@@ -510,6 +767,11 @@ Pistes pour réduire ce temps :
 
 ![Test de fumée horodaté](docs/captures/j2-etape10-smoke-test.png)
 
-## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
+### Difficultés rencontrées
 
-## Jour 4 – DAST, non-régression, performance du pipeline
+- `docker pull` de l'image impossible sur Mac Apple Silicon (`no matching manifest for
+  linux/arm64`) : l'image n'est construite que pour `linux/amd64`. Le digest a été lu avec
+  `docker buildx imagetools inspect`, sans télécharger l'image. Pour supporter ARM, il
+  faudrait ajouter `platforms: linux/amd64,linux/arm64` au build.
+- Une première PR n'embarquait que le rapport : les scripts et le nouveau `cd.yml` n'avaient
+  pas été créés, et le CD ne contenait que le job `image`.
