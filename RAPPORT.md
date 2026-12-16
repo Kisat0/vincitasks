@@ -89,19 +89,33 @@ Dépôt : https://github.com/Kisat0/vincitasks
   - `permissions: contents: read` : moindre privilège, le token du workflow ne peut que lire
     le code.
 
-    ![Jobs et matrice](docs/captures/etape10-jobs-matrice.png)
-
-    ![Artefacts JUnit](docs/captures/etape10-artefacts-junit.png)
-
-- Durée du pipeline avant / après cache :
+- Durée du pipeline avant / après cache (étape 11), job `Test (Python 3.12)` :
 
   | Mesure | Durée `pip install` |
   |---|---|
   | Sans cache | 3 s |
-  | Avec cache, 1er passage | … |
-  | Avec cache, 2e passage | … |
+  | Avec cache, 1er passage (cache vide, créé en fin de job) | 3 s |
+  | Avec cache, 2e passage (cache restauré) | 3 s |
 
-  Analyse : …
+  Analyse : le cache fonctionne. Au second passage, pip affiche `Using cached ...` au lieu de
+  `Downloading ...` pour chaque paquet. Le gain mesuré est pourtant nul, pour trois raisons :
+  - le projet n'a qu'une dizaine de dépendances légères (quelques Mo au total), que les runners
+    GitHub, très bien connectés à PyPI, téléchargent en une fraction de seconde ;
+  - `setup-python` met en cache les paquets téléchargés (`~/.cache/pip`), pas l'environnement
+    installé : pip doit toujours résoudre les dépendances et installer chaque paquet, et c'est
+    cette partie qui occupe l'essentiel des 3 s ;
+  - la restauration du cache a elle-même un coût, qui compense le téléchargement évité.
+
+  Le cache reste pertinent : sur un projet avec des centaines de dépendances ou des paquets
+  lourds (numpy, pandas, paquets à compiler), il évite des dizaines de secondes, voire des
+  minutes, à chaque exécution, et protège le pipeline d'une indisponibilité temporaire de PyPI.
+  Sa clé dépend de `requirements-dev.txt` : il est invalidé automatiquement dès qu'une
+  dépendance change. Pour un gain réel ici, il faudrait mettre en cache l'environnement virtuel
+  complet, avec `actions/cache` sur `.venv`.
+
+  ![Sans cache : téléchargement des paquets](docs/captures/etape11-sans-cache.png)
+
+  ![Avec cache, 2e passage : paquets servis depuis le cache](docs/captures/etape11-cache-2e-passage.png)
 
 - Difficultés rencontrées :
   - Renommage du dossier local après création du venv : les scripts de `.venv/bin` contiennent
