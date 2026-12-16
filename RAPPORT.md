@@ -274,6 +274,40 @@ au même titre que la revue. Le test a ensuite été rétabli par `git revert`.
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
+### Étapes 1 et 2 – Dockerfile et test local
+
+Exigences couvertes par le `Dockerfile` :
+- multi-stage : l'étape `build` installe les dépendances dans `/install`, l'image finale ne
+  copie que ce dossier (ni pip ni cache de build dans l'image livrée) ;
+- image de base `python:3.12-slim` ;
+- ordre des couches : `requirements.txt` est copié et installé avant le code, donc une
+  modification du code ne relance pas l'installation des dépendances ;
+- utilisateur non root (UID 10001) ;
+- serveur gunicorn sur le port 8000 ;
+- argument de build `APP_VERSION` recopié dans la variable d'environnement du même nom ;
+- base SQLite dans `/tmp` (`VINCITASKS_DB=/tmp/vincitasks.db`) ;
+- `HEALTHCHECK` sur `/health`, écrit en Python car l'image slim ne contient pas `curl`.
+
+Le `.dockerignore` exclut `.git`, `.venv`, `tests`, `*.db` et les fichiers de travail, pour
+ne pas embarquer de code inutile ni de données locales dans l'image.
+
+| Image | Taille sur disque | Taille compressée |
+|---|---|---|
+| `python:3.12-slim` (multi-stage) | 222 Mo | 47,6 Mo |
+| `python:3.12` (image complète) | 1,64 Go | 411 Mo |
+
+L'image slim est environ 7 fois plus légère : moins de temps de téléchargement à chaque
+déploiement, moins d'espace sur le registre, et surtout une surface d'attaque réduite.
+L'image complète embarque des compilateurs, des en-têtes et des centaines de paquets système
+inutiles à l'exécution, autant de vulnérabilités potentielles.
+
+Test local : l'API répond avec la version passée au build, et le processus tourne avec
+l'utilisateur non root `vincitasks` (UID 10001).
+
+![Test local : version et utilisateur](docs/captures/j2-etape2-test-local.png)
+
+![Comparaison des tailles d'images](docs/captures/j2-etape2-tailles-images.png)
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
