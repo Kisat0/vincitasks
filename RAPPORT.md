@@ -21,6 +21,8 @@ Dépôt : https://github.com/Kisat0/vincitasks
   | Dismiss stale pull request approvals | Une approbation ne couvre que le code relu : tout nouveau commit invalide l'accord donné. |
   | Require review from Code Owners | Les responsables du code concerné doivent valider toute modification, notamment sur le pipeline CI. |
   | Require conversation resolution | Une remarque de revue ne peut pas être ignorée : elle doit être traitée avant fusion. |
+  | Require status checks to pass (Lint (ruff), Test (Python 3.11), Test (Python 3.12)) | Une PR qui casse le lint ou les tests ne peut pas être fusionnée, même approuvée. |
+  | Require branches to be up to date before merging | Les checks sont rejoués sur la dernière version de main, ce qui évite qu'une fusion casse main alors que la PR était verte. |
   | Bypass list vide | Personne, administrateur compris, ne peut contourner les règles. |
 
   Organisation : travail réalisé seul. Deux relecteurs (@Etem-Source et @SerunthiS) ont été
@@ -116,6 +118,12 @@ Dépôt : https://github.com/Kisat0/vincitasks
   ![Sans cache : téléchargement des paquets](docs/captures/etape11-sans-cache.png)
 
   ![Avec cache, 2e passage : paquets servis depuis le cache](docs/captures/etape11-cache-2e-passage.png)
+
+- Preuve du blocage d'une PR en échec (étape 12) : test volontairement cassé sur une PR
+  approuvée. Les jobs de test échouent, et la fusion est bloquée malgré l'approbation : la CI
+  est désormais une condition de fusion, au même titre que la revue.
+
+  ![Merge bloqué par les checks obligatoires](docs/captures/etape12-merge-bloque.png)
 
 - Difficultés rencontrées :
   - Renommage du dossier local après création du venv : les scripts de `.venv/bin` contiennent
