@@ -1,0 +1,75 @@
+name: Rollback production
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version à redéployer (ex. 1.0.0)"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  rollback:
+    name: Rollback production
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Valider le format de la version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version invalide : '${VERSION}' (format attendu : X.Y.Z)"
+            exit 1
+          fi
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tirer l'image demandée
+        id: img
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
+          if ! docker pull "$IMAGE"; then
+            echo "::error::L'image ${IMAGE} n'existe pas sur GHCR"
+            exit 1
+          fi
+          DIGEST_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          echo "image=${DIGEST_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Déployer
+        env:
+          IMAGE: ${{ steps.img.outputs.image }}
+        run: bash scripts/deploy.sh production "$IMAGE"
+
+      - name: Test de fumée
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/smoke-test.sh "$VERSION"
+
+      - name: Résumé du retour arrière
+        env:
+          IMAGE: ${{ steps.img.outputs.image }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          {
+            echo "## Retour arrière en production"
+            echo ""
+            echo "| Élément | Valeur |"
+            echo "|---|---|"
+            echo "| Version restaurée | ${VERSION} |"
+            echo "| Image | \`${IMAGE}\` |"
+            echo "| Déclenché par | ${GITHUB_ACTOR} |"
+          } >> "$GITHUB_STEP_SUMMARY"
