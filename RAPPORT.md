@@ -366,6 +366,65 @@ contient aussi une attestation de provenance générée par Buildx (manifeste
 
 ![Configuration de l'environnement production](docs/captures/j2-etape5-env-production.png)
 
+### Étape 6 – Jobs de déploiement
+
+Scripts :
+- `scripts/deploy.sh` : supprime l'ancien conteneur de l'environnement s'il existe, puis
+  lance la nouvelle image sur le port 8000 ;
+- `scripts/smoke-test.sh` : interroge `/health` jusqu'à 20 fois (40 s au maximum) et vérifie
+  que la version renvoyée par l'application est exactement celle attendue. L'application
+  doit donc répondre, et c'est la bonne version qui tourne ;
+- `.gitattributes` (`*.sh text eol=lf`) : force les fins de ligne Unix sur les scripts, pour
+  éviter un échec sur le runner Linux si un fichier est édité sous Windows. Les scripts sont
+  appelés avec `bash scripts/...`, sans dépendre du droit d'exécution.
+
+Workflow `cd.yml`, trois jobs enchaînés :
+
+| Job | Dépend de | Environnement | Permissions |
+|---|---|---|---|
+| `image` | – | – | `contents: read`, `packages: write` |
+| `deploy-recette` | `image` | `recette` | `contents: read`, `packages: read` |
+| `deploy-production` | `image`, `deploy-recette` | `production` | `contents: read`, `packages: read` |
+
+- Le job `image` expose deux sorties : la version (`steps.meta.outputs.version`) et la
+  référence immuable `ghcr.io/kisat0/vincitasks@sha256:...`, construite à partir du digest
+  renvoyé par `build-push-action`. Le nom du dépôt est passé en minuscules avec
+  `${GITHUB_REPOSITORY,,}`.
+- Les deux déploiements utilisent cette référence par digest : on déploie exactement l'image
+  construite et testée en recette, même si un tag est déplacé entre-temps.
+- Les jobs de déploiement n'ont que `packages: read`, plus `contents: read`, nécessaire au
+  checkout des scripts. Ils ne peuvent ni modifier le code ni publier d'image.
+- La production ne démarre qu'après la réussite de la recette (`needs`) et l'approbation
+  d'un relecteur (environnement `production`).
+- Le résumé de déploiement passe les valeurs par des variables `env:` au lieu de les injecter
+  directement dans le script, pour se protéger d'une injection de commandes.
+
+### Étape 7 – Déroulé complet
+
+Fusion de la PR, puis exécution automatique du workflow CD sur main (commit `e40b5b8`) :
+
+| Job | Résultat | Durée |
+|---|---|---|
+| Image | Construite et publiée sur GHCR | 29 s |
+| Déploiement recette | Déployée par digest, test de fumée réussi | 14 s |
+| Déploiement production | En attente d'approbation, puis approuvée par @Etem-Source | – |
+
+Le pipeline s'arrête avant la production tant qu'un relecteur n'a pas validé. L'auteur
+(@Kisat0) ne peut pas approuver son propre déploiement (« Prevent self-review »).
+
+![Attente d'approbation avant la production](docs/captures/j2-etape7-attente-approbation.png)
+
+Une fois l'approbation donnée, le job production déploie la même image, repasse le test de
+fumée et publie un résumé traçable : image, version, commit et auteur.
+
+| Élément | Valeur |
+|---|---|
+| Image | `ghcr.io/kisat0/vincitasks@sha256:e7c4ff9830b18234a3b8d813419ec86b634b02e9f31745f09b80bf1625c86e12` |
+| Version | `sha-e40b5b8` |
+| Commit | `e40b5b839f7a6c0922374de05351c5ed5492deca` |
+| Auteur | Kisat0 |
+| Approbation |
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
