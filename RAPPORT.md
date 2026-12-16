@@ -425,6 +425,91 @@ fumée et publie un résumé traçable : image, version, commit et auteur.
 | Auteur | Kisat0 |
 | Approbation |
 
+### Étape 8 – Release automatique
+
+Job `release` ajouté au workflow CD :
+- exécuté uniquement sur un tag de version (`if: startsWith(github.ref, 'refs/tags/v')`) ;
+- placé après `deploy-production` : une release n'est publiée qu'une fois la version
+  réellement en production ;
+- seul job avec `contents: write`, nécessaire pour créer la release ; les autres jobs restent
+  en lecture seule ;
+- `gh release create --generate-notes --verify-tag` : notes générées à partir des PR
+  fusionnées, et échec si le tag n'existe pas.
+
+Version `v1.1.0` publiée : image `1.1.0` construite, déployée en recette puis en production
+après approbation, et release GitHub créée automatiquement.
+
+Justification semver : la version 1.1.0 apporte, par rapport au code de départ, le champ
+`priorite`. C'est une fonctionnalité nouvelle et rétrocompatible : le champ est optionnel
+(valeur par défaut `normale`), les clients existants qui ne l'envoient pas continuent de
+fonctionner, et aucune route ni aucun champ existant n'est modifié ou supprimé. Une
+fonctionnalité sans rupture de compatibilité correspond à un incrément mineur (1.0.0 vers
+1.1.0). Un correctif seul aurait donné un incrément de patch (1.0.1), une rupture de
+compatibilité un incrément majeur (2.0.0).
+
+Remarque : dans ce dépôt, le tag v1.0.0 a été posé après la fusion de la PR « priorite ».
+Les images 1.0.0 et 1.1.0 contiennent donc le même code applicatif ; elles ne diffèrent que
+par leur numéro de version. Dans un flux normal, v1.0.0 aurait été posé sur le code de départ,
+avant la fonctionnalité.
+
+Les notes générées automatiquement le confirment : entre v1.0.0 et v1.1.0, seules les PR #12,
+#13 et #14 (pipeline de déploiement et documentation) ont été fusionnées.
+
+![Release v1.1.0](docs/captures/j2-etape8-release.png)
+
+![Pipeline complet sur le tag v1.1.0](docs/captures/j2-etape8-pipeline-tag.png)
+
+### Étape 9 – Workflow de retour arrière
+
+Workflow `.github/workflows/rollback.yml`, déclenché manuellement (`workflow_dispatch`) avec une
+entrée obligatoire `version` :
+- exécuté dans l'environnement `production` : un retour arrière est une mise en production
+  comme une autre, il exige donc la même approbation ;
+- validation du format de la version (`X.Y.Z`) avant toute utilisation : on ne fait pas
+  confiance à une saisie libre, ce qui bloque aussi toute tentative d'injection de commandes ;
+- `docker pull` de `ghcr.io/kisat0/vincitasks:<version>`, avec un échec explicite et un message
+  clair si l'image n'existe pas ;
+- le tag est converti en digest après le pull, pour tracer l'image exacte redéployée ;
+- déploiement avec le même script que le CD, puis test de fumée vérifiant que la version
+  servie est bien celle demandée ;
+- résumé publié : version restaurée, image par digest, auteur du déclenchement ;
+- permissions limitées à `contents: read` et `packages: read`.
+
+### Étape 10 – Exercice d'incident
+
+Scénario : la version 1.1.0 est déclarée défectueuse par le support, il faut revenir à la 1.0.0.
+
+| Moment | Heure (Europe/Paris) |
+|---|---|
+| Décision de retour arrière, lancement de Rollback production avec `1.0.0` | 15:15:00 |
+| Approbation du déploiement par @Etem-Source | ~15:17 |
+| Test de fumée réussi (version 1.0.0 servie) | 15:17:24 |
+
+Temps de restauration mesuré : environ 2 min 24 s, de la décision au test de fumée réussi.
+L'exécution du workflow elle-même a duré 1 min 13 s, approbation comprise.
+
+Lecture des logs : la première requête du test de fumée a échoué (`Connection reset by peer`),
+car gunicorn démarrait encore. Le script a réessayé deux secondes plus tard et l'application a
+répondu avec la bonne version. La boucle de 20 tentatives évite ainsi un faux échec au démarrage.
+
+Analyse : la partie technique (pull, déploiement, test) prend une vingtaine de secondes.
+L'essentiel du temps est humain : lancer le workflow et obtenir l'approbation.
+
+Pistes pour réduire ce temps :
+- Pré-autoriser le retour arrière vers une version déjà validée en production : par exemple
+  un environnement `production-rollback` avec une approbation allégée, ou une équipe d'astreinte
+  notifiée automatiquement et habilitée à approuver. On garde le contrôle, sans attendre un
+  relecteur indisponible.
+- Garder l'ancienne version prête à servir (déploiement blue/green) : la version précédente
+  reste démarrée à côté de la nouvelle, et le retour arrière consiste seulement à rebasculer
+  le trafic, en quelques secondes et sans pull ni démarrage.
+- Déclencher le retour arrière automatiquement quand le test de fumée ou la supervision
+  détecte une anomalie après un déploiement, sans attendre le signalement du support.
+
+![Retour arrière réussi](docs/captures/j2-etape10-rollback-resume.png)
+
+![Test de fumée horodaté](docs/captures/j2-etape10-smoke-test.png)
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
