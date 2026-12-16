@@ -1,6 +1,6 @@
 # Rapport de TP – CI/CD M1
 
-Nom(s) : Ben Youcef GHANEM (@kisat0), Etem S (@Etem-Source), Serunthi SUPPIAH (@SerunthiS)
+Nom(s) : Ben Youcef GHANEM (@kisat0)
 Dépôt : https://github.com/Kisat0/vincitasks
 
 ## Jour 1 – Contrôle des changements et premier pipeline
@@ -17,24 +17,23 @@ Dépôt : https://github.com/Kisat0/vincitasks
   |---|---|
   | Restrict deletions | Empêche la suppression accidentelle ou malveillante de la branche principale et de son historique. |
   | Block force pushes | Empêche de réécrire l'historique publié, et donc de faire disparaître des commits déjà validés. |
-  | Require a pull request before merging (1 approbation) | Plus aucun code n'arrive sur main sans passer par une PR visible, traçable et relue par un autre membre. |
+  | Require a pull request before merging (1 approbation) | Plus aucun code n'arrive sur main sans passer par une PR visible, traçable et relue par une autre personne. |
   | Dismiss stale pull request approvals | Une approbation ne couvre que le code relu : tout nouveau commit invalide l'accord donné. |
   | Require review from Code Owners | Les responsables du code concerné doivent valider toute modification, notamment sur le pipeline CI. |
   | Require conversation resolution | Une remarque de revue ne peut pas être ignorée : elle doit être traitée avant fusion. |
-  | Require status checks to pass (étape 12) | Une PR qui casse le lint ou les tests ne peut pas être fusionnée. |
-  | Require branches to be up to date (étape 12) | Les checks sont rejoués sur la dernière version de main, ce qui évite qu'une fusion casse main alors que la PR était verte. |
   | Bypass list vide | Personne, administrateur compris, ne peut contourner les règles. |
 
-  Organisation : démarré en solo (0 approbation, Code Owners désactivé, car GitHub interdit à
-  l'auteur d'une PR de l'approuver), puis passage en trinôme avec 1 approbation obligatoire et
-  revue Code Owners activée. La PR « priorite » a été fusionnée avant ce changement ; elle a
-  été relue en commentaire.
+  Organisation : travail réalisé seul. Deux relecteurs (@Etem-Source et @SerunthiS) ont été
+  ajoutés comme collaborateurs uniquement pour relire et approuver les PR, ce qui permet
+  d'exiger 1 approbation (GitHub interdit à l'auteur d'une PR de l'approuver lui-même).
+  Avant leur ajout, la règle était à 0 approbation ; la PR « priorite » a été fusionnée
+  pendant cette période, avec une relecture en commentaire.
 
-  CODEOWNERS : toute l'équipe est propriétaire du code. Le dossier `.github/workflows/` a deux
-  propriétaires (@kisat0 et @Etem-Source) : avec la revue Code Owners obligatoire, un
-  propriétaire unique ne pourrait pas faire valider ses propres modifications du pipeline.
-  Le modèle de PR impose une description structurée (pourquoi, quoi, comment tester, impact
-  sécurité).
+  CODEOWNERS : l'auteur et les deux relecteurs sont propriétaires du code. Le dossier
+  `.github/workflows/` a deux propriétaires (@kisat0 et @Etem-Source) : avec la revue Code
+  Owners obligatoire, un propriétaire unique, auteur des modifications du pipeline, ne pourrait
+  jamais les faire valider. Le modèle de PR impose une description structurée (pourquoi, quoi,
+  comment tester, impact sécurité).
 
 - Preuve du refus de push direct (capture) :
 
@@ -77,7 +76,22 @@ Dépôt : https://github.com/Kisat0/vincitasks
 
     ![Logs du test cassé](docs/captures/etape9-test-casse.png)
 
-    ![PR bloquée : check en échec et revue Code Owners manquante](docs/captures/etape9-fail.png)
+    ![PR avec check en échec et revue Code Owners en attente](docs/captures/etape9-fail.png)
+
+- Pipeline industrialisé (étape 10) :
+  - Job `Lint (ruff)`, puis job `Test` avec `needs: lint` : si le lint échoue, les tests ne
+    tournent pas, ce qui évite de consommer du temps de runner pour du code déjà refusé.
+  - Matrice Python 3.11 / 3.12 : deux jobs de test en parallèle, qui garantissent le
+    fonctionnement sur les deux versions supportées. `fail-fast: false` laisse aller chaque
+    version au bout, pour savoir si un problème touche une seule version ou les deux.
+  - Rapport JUnit archivé avec `actions/upload-artifact@v4` et `if: always()`, donc conservé
+    même en cas d'échec, c'est-à-dire quand on en a besoin. Un artefact par version.
+  - `permissions: contents: read` : moindre privilège, le token du workflow ne peut que lire
+    le code.
+
+    ![Jobs et matrice](docs/captures/etape10-jobs-matrice.png)
+
+    ![Artefacts JUnit](docs/captures/etape10-artefacts-junit.png)
 
 - Durée du pipeline avant / après cache :
 
@@ -88,10 +102,6 @@ Dépôt : https://github.com/Kisat0/vincitasks
   | Avec cache, 2e passage | … |
 
   Analyse : …
-
-- Preuve du blocage d'une PR en échec (étape 12) :
-
-  ![Merge bloqué](docs/captures/etape12-merge-bloque.png)
 
 - Difficultés rencontrées :
   - Renommage du dossier local après création du venv : les scripts de `.venv/bin` contiennent
@@ -105,6 +115,9 @@ Dépôt : https://github.com/Kisat0/vincitasks
     « priorite », fusionnée avant la mise en place de la CI. Le premier pipeline l'a détecté
     en quelques secondes ; il a été corrigé par un commit `style:`. C'est exactement le risque
     que la CI obligatoire couvre.
+  - Revue Code Owners : avec un propriétaire unique sur `.github/workflows/`, l'auteur ne
+    pouvait pas faire valider ses propres modifications du pipeline. Résolu en ajoutant un
+    relecteur comme second propriétaire.
   - Python 3.13 en local alors que le projet cible 3.11/3.12 ; la matrice CI couvre les deux
     versions cibles.
 
