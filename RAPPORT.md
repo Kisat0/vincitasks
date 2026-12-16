@@ -271,6 +271,10 @@ au même titre que la revue. Le test a ensuite été rétabli par `git revert`.
   comme second propriétaire.
 - Python 3.13 en local alors que le projet cible 3.11/3.12 ; la matrice CI couvre les deux
   versions cibles.
+- `docker pull` de l'image échoue sur Mac Apple Silicon (`no matching manifest for
+  linux/arm64`) : l'image n'est construite que pour `linux/amd64`. Le digest a été lu avec
+  `docker buildx imagetools inspect`, sans télécharger l'image. Pour supporter ARM, il
+  faudrait ajouter `platforms: linux/amd64,linux/arm64` au build.
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
@@ -307,6 +311,60 @@ l'utilisateur non root `vincitasks` (UID 10001).
 ![Test local : version et utilisateur](docs/captures/j2-etape2-test-local.png)
 
 ![Comparaison des tailles d'images](docs/captures/j2-etape2-tailles-images.png)
+
+### Étape 3 – Publication de l'image depuis le pipeline
+
+Workflow `.github/workflows/cd.yml`, déclenché sur push dans main et sur les tags `v*.*.*`.
+Job `image` :
+- permissions limitées à `contents: read` et `packages: write`, avec `permissions: {}` au
+  niveau du workflow pour tout refuser par défaut ;
+- connexion à `ghcr.io` avec `secrets.GITHUB_TOKEN`, un jeton temporaire fourni par GitHub
+  pour chaque exécution : aucun secret en clair dans le dépôt ;
+- tags calculés par `docker/metadata-action` : `sha-<commit>` (traçabilité vers le commit
+  exact) et `<version>` semver sur les tags Git ;
+- build et push avec `docker/build-push-action`, `APP_VERSION` passé en argument de build ;
+- cache de build `type=gha` : les couches inchangées sont reprises du cache GitHub Actions
+  au lieu d'être reconstruites.
+
+![Workflow CD au vert](docs/captures/j2-etape3-cd-vert.png)
+
+### Étape 4 – Première version
+
+Tag annoté `v1.0.0` poussé sur main. L'image est publiée sur GHCR avec les tags `1.0.0` et
+`sha-xxxxxxx`.
+
+Digest de l'image 1.0.0 :
+`sha256:34f7871287063b9faf165c430a7ffd6e733501c955735558e6829bdd792b8cd3`
+
+Tag ou digest : un tag (`1.0.0`, `latest`) est une étiquette mobile, qu'on peut à tout moment
+déplacer vers une autre image. Le digest est l'empreinte cryptographique du contenu de
+l'image : il est immuable et garantit que l'on déploie exactement l'image testée, octet pour
+octet.
+
+L'image est publiée pour `linux/amd64` uniquement, l'architecture des runners GitHub. Elle
+contient aussi une attestation de provenance générée par Buildx (manifeste
+`unknown/unknown`), qui documente comment l'image a été construite.
+
+![Package GHCR avec les tags 1.0.0 et sha](docs/captures/j2-etape4-package-tags.png)
+
+### Étape 5 – Environnements
+
+| Environnement | Règles de protection | Branches et tags autorisés |
+|---|---|---|
+| `recette` | Aucune : déploiement automatique | `main`, tags `v*` |
+| `production` | Approbation obligatoire (@Etem-Source ou @SerunthiS), auto-approbation interdite, aucun contournement administrateur | `main`, tags `v*` |
+
+- L'approbation obligatoire en production impose une validation humaine avant toute mise en
+  production, même quand le pipeline est vert.
+- « Prevent self-review » : la personne qui déclenche le déploiement ne peut pas l'approuver
+  elle-même. Le contrôle repose sur quatre yeux.
+- Le contournement administrateur est désactivé : même le propriétaire du dépôt ne peut pas
+  forcer un déploiement en production sans approbation.
+- La restriction aux branches et tags garantit que seul du code fusionné dans main, ou une
+  version taguée, peut être déployé. Une branche de travail ne peut jamais atteindre un
+  environnement.
+
+![Configuration de l'environnement production](docs/captures/j2-etape5-env-production.png)
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
