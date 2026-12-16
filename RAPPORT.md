@@ -5,143 +5,272 @@ Dépôt : https://github.com/Kisat0/vincitasks
 
 ## Jour 1 – Contrôle des changements et premier pipeline
 
-- Vérification locale (lint et tests) :
+### Synthèse
 
-  ![pytest : 9 tests passent](docs/captures/etape1-pytest-ok.png)
+| Objectif | Mise en œuvre | Preuve |
+|---|---|---|
+| Branche main protégée | Ruleset `protection-main` : PR obligatoire, 1 approbation, revue Code Owners, checks CI requis, push forcé et suppression interdits, aucun contournement | Captures étapes 3, 4 et 12 |
+| Règles de contribution | `CODEOWNERS` et modèle de PR | Contenu ci-dessous |
+| PR « priorite » | Conventional Commits, 3 tests, revue avec commentaire | Détail section 5 |
+| Pipeline CI | 2 jobs (lint, test), `needs`, matrice 3.11/3.12, permissions minimales, artefact JUnit, cache pip, `concurrency` | Workflow complet ci-dessous, captures étapes 8 à 13 |
 
-  ![ruff : All checks passed](docs/captures/etape1-ruff-ok.png)
+### 1. Vérification locale du code de départ
 
-- Règles de protection choisies et justification :
+Après import du code, les tests et le lint passent en local.
 
-  | Règle | Risque couvert |
-  |---|---|
-  | Restrict deletions | Empêche la suppression accidentelle ou malveillante de la branche principale et de son historique. |
-  | Block force pushes | Empêche de réécrire l'historique publié, et donc de faire disparaître des commits déjà validés. |
-  | Require a pull request before merging (1 approbation) | Plus aucun code n'arrive sur main sans passer par une PR visible, traçable et relue par une autre personne. |
-  | Dismiss stale pull request approvals | Une approbation ne couvre que le code relu : tout nouveau commit invalide l'accord donné. |
-  | Require review from Code Owners | Les responsables du code concerné doivent valider toute modification, notamment sur le pipeline CI. |
-  | Require conversation resolution | Une remarque de revue ne peut pas être ignorée : elle doit être traitée avant fusion. |
-  | Require status checks to pass (Lint (ruff), Test (Python 3.11), Test (Python 3.12)) | Une PR qui casse le lint ou les tests ne peut pas être fusionnée, même approuvée. |
-  | Require branches to be up to date before merging | Les checks sont rejoués sur la dernière version de main, ce qui évite qu'une fusion casse main alors que la PR était verte. |
-  | Bypass list vide | Personne, administrateur compris, ne peut contourner les règles. |
+![pytest : tests au vert](docs/captures/etape1-pytest-ok.png)
 
-  Organisation : travail réalisé seul. Deux relecteurs (@Etem-Source et @SerunthiS) ont été
-  ajoutés comme collaborateurs uniquement pour relire et approuver les PR, ce qui permet
-  d'exiger 1 approbation (GitHub interdit à l'auteur d'une PR de l'approuver lui-même).
-  Avant leur ajout, la règle était à 0 approbation ; la PR « priorite » a été fusionnée
-  pendant cette période, avec une relecture en commentaire.
+![ruff : All checks passed](docs/captures/etape1-ruff-ok.png)
 
-  CODEOWNERS : l'auteur et les deux relecteurs sont propriétaires du code. Le dossier
-  `.github/workflows/` a deux propriétaires (@kisat0 et @Etem-Source) : avec la revue Code
-  Owners obligatoire, un propriétaire unique, auteur des modifications du pipeline, ne pourrait
-  jamais les faire valider. Le modèle de PR impose une description structurée (pourquoi, quoi,
-  comment tester, impact sécurité).
+### 2. Règles de contribution
 
-- Preuve du refus de push direct (capture) :
+`.github/CODEOWNERS` :
 
-  ![Push direct refusé](docs/captures/etape4-push-refuse.png)
+    * @Kisat0 @Etem-Source @SerunthiS
+    /.github/workflows/ @Kisat0 @Etem-Source
 
-- PR « priorite » : branche `feat/priorite-taches`, commits Conventional Commits (`feat:`,
-  `test:`), champ `priorite` (basse / normale / haute, défaut normale) validé côté API
-  (400 si invalide), 3 tests ajoutés (défaut, valeur valide, valeur invalide refusée).
+L'auteur et les deux relecteurs sont propriétaires du code. Le dossier `.github/workflows/`
+a deux propriétaires : avec la revue Code Owners obligatoire, un propriétaire unique, auteur
+des modifications du pipeline, ne pourrait jamais les faire valider (GitHub interdit
+d'approuver sa propre PR).
 
-- Premier pipeline (étape 8) :
-  - Durée totale du workflow : 14 s (exécution CI #2, PR #6) ; durée du job `test` : 10 s.
+`.github/pull_request_template.md` : chaque PR est pré-remplie avec quatre sections
+obligatoires (Pourquoi, Quoi, Comment tester, Impact sécurité), plus des cases à cocher sur
+les tests, la CI, l'absence de secrets et la justification des nouvelles dépendances.
+Le relecteur sait ainsi ce qui change, pourquoi, et comment le vérifier.
 
-    ![Durée du workflow](docs/captures/etape8-duree-job.png)
+### 3. Protection de la branche main
 
-  - Durée de `pip install` : 3 s, soit environ 30 % du job. C'est l'étape la plus longue :
-    toutes les dépendances (Flask, Werkzeug, PyYAML, pytest, ruff…) sont téléchargées à
-    chaque exécution, car le runner démarre vierge.
+![Configuration du ruleset](docs/captures/etape3-ruleset.png)
 
-    ![Durée de pip install](docs/captures/etape8-duree-pip-install.png)
+| Règle | Risque couvert |
+|---|---|
+| Restrict deletions | Empêche la suppression accidentelle ou malveillante de la branche principale et de son historique. |
+| Block force pushes | Empêche de réécrire l'historique publié, et donc de faire disparaître des commits déjà validés. |
+| Require a pull request before merging (1 approbation) | Plus aucun code n'arrive sur main sans passer par une PR visible, traçable et relue par une autre personne. |
+| Dismiss stale pull request approvals | Une approbation ne couvre que le code relu : tout nouveau commit invalide l'accord donné. |
+| Require review from Code Owners | Les responsables du code concerné doivent valider toute modification, notamment sur le pipeline CI. |
+| Require conversation resolution | Une remarque de revue ne peut pas être ignorée : elle doit être traitée avant fusion. |
+| Require status checks to pass (Lint (ruff), Test (Python 3.11), Test (Python 3.12)) | Une PR qui casse le lint ou les tests ne peut pas être fusionnée, même approuvée. |
+| Require branches to be up to date before merging | Les checks sont rejoués sur la dernière version de main, ce qui évite qu'une fusion casse main alors que la PR était verte. |
+| Bypass list vide | Personne, administrateur compris, ne peut contourner les règles. |
 
-  - Détail des étapes du job (checkout 1 s, setup-python 0 s, ruff 0 s, pytest 1 s) :
+Organisation : travail réalisé seul. Deux relecteurs (@Etem-Source et @SerunthiS) ont été
+ajoutés comme collaborateurs uniquement pour relire et approuver les PR, ce qui permet
+d'exiger 1 approbation. Avant leur ajout, la règle était à 0 approbation, conformément à la
+consigne pour un travail seul ; la PR « priorite » a été fusionnée pendant cette période,
+avec une relecture en commentaire.
 
-    ![Étapes du job](docs/captures/etape8-vue-jobs.png)
+### 4. Preuve du refus de push direct
 
-- Analyse de l'échec volontaire (étape 9) :
-  - Modification : `test_health` attend `"status" == "ko"` au lieu de `"ok"` (PR #9).
-  - Délai entre le push et la détection de l'échec : environ 15 secondes. L'exécution CI #4
-    a duré 13 s au total, et le job `test` a signalé l'échec après 9 s.
-  - Ligne des logs indiquant la cause :
-    `FAILED tests/test_tasks.py::test_health - AssertionError: assert 'ok' == 'ko'`.
-    Pytest indique le fichier, le test, la ligne fautive (`tests/test_tasks.py:4`) et l'écart
-    entre la valeur reçue et la valeur attendue.
-  - Retour au vert : `git revert HEAD` poussé, exécution CI #5 verte (19 s). Le revert ajoute
-    un commit d'annulation au lieu de réécrire l'historique, sans push forcé.
-  - Pourquoi ce délai compte : le développeur apprend qu'il a cassé quelque chose en quelques
-    secondes, tant qu'il a encore la modification en tête. Corriger coûte alors quelques
-    minutes, contre des heures si le bug est découvert en recette ou en production, comme lors
-    des deux incidents du mois dernier. Une boucle de retour courte incite aussi l'équipe à
-    pousser souvent, par petits incréments, plutôt que d'accumuler des changements risqués.
+Un commit poussé directement sur main est refusé par le ruleset (erreur GH013). Le commit
+local a ensuite été annulé avec `git reset --hard origin/main`.
 
-    ![Logs du test cassé](docs/captures/etape9-test-casse.png)
+![Push direct refusé](docs/captures/etape4-push-refuse.png)
 
-    ![PR avec check en échec et revue Code Owners en attente](docs/captures/etape9-fail.png)
+### 5. Pull Request « priorite »
 
-- Pipeline industrialisé (étape 10) :
-  - Job `Lint (ruff)`, puis job `Test` avec `needs: lint` : si le lint échoue, les tests ne
-    tournent pas, ce qui évite de consommer du temps de runner pour du code déjà refusé.
-  - Matrice Python 3.11 / 3.12 : deux jobs de test en parallèle, qui garantissent le
-    fonctionnement sur les deux versions supportées. `fail-fast: false` laisse aller chaque
-    version au bout, pour savoir si un problème touche une seule version ou les deux.
-  - Rapport JUnit archivé avec `actions/upload-artifact@v4` et `if: always()`, donc conservé
-    même en cas d'échec, c'est-à-dire quand on en a besoin. Un artefact par version.
-  - `permissions: contents: read` : moindre privilège, le token du workflow ne peut que lire
-    le code.
+- Branche `feat/priorite-taches`.
+- Modifications :
+  - `app/db.py` : colonne `priority TEXT NOT NULL DEFAULT 'normale'` ;
+  - `app/routes.py` : lecture du champ `priorite`, validation (`basse`, `normale`, `haute`,
+    sinon réponse 400), ajout dans `_to_dict`.
+- Tests ajoutés dans `tests/test_tasks.py` :
+  - `test_priorite_par_defaut` : une tâche créée sans priorité vaut `normale` ;
+  - `test_priorite_valide` : une priorité `haute` est bien enregistrée ;
+  - `test_priorite_invalide_refusee` : une priorité `critique` est refusée avec un code 400.
+- Commits au format Conventional Commits : `feat: ajout du champ priorite`,
+  `test: ajout des tests du champ priorite`.
+- PR ouverte avec le modèle rempli, relue en commentaire avant fusion.
 
-- Durée du pipeline avant / après cache (étape 11), job `Test (Python 3.12)` :
+### 6. Workflow CI final
 
-  | Mesure | Durée `pip install` |
-  |---|---|
-  | Sans cache | 3 s |
-  | Avec cache, 1er passage (cache vide, créé en fin de job) | 3 s |
-  | Avec cache, 2e passage (cache restauré) | 3 s |
+`.github/workflows/ci.yml` :
 
-  Analyse : le cache fonctionne. Au second passage, pip affiche `Using cached ...` au lieu de
-  `Downloading ...` pour chaque paquet. Le gain mesuré est pourtant nul, pour trois raisons :
-  - le projet n'a qu'une dizaine de dépendances légères (quelques Mo au total), que les runners
-    GitHub, très bien connectés à PyPI, téléchargent en une fraction de seconde ;
-  - `setup-python` met en cache les paquets téléchargés (`~/.cache/pip`), pas l'environnement
-    installé : pip doit toujours résoudre les dépendances et installer chaque paquet, et c'est
-    cette partie qui occupe l'essentiel des 3 s ;
-  - la restauration du cache a elle-même un coût, qui compense le téléchargement évité.
+    name: CI
 
-  Le cache reste pertinent : sur un projet avec des centaines de dépendances ou des paquets
-  lourds (numpy, pandas, paquets à compiler), il évite des dizaines de secondes, voire des
-  minutes, à chaque exécution, et protège le pipeline d'une indisponibilité temporaire de PyPI.
-  Sa clé dépend de `requirements-dev.txt` : il est invalidé automatiquement dès qu'une
-  dépendance change. Pour un gain réel ici, il faudrait mettre en cache l'environnement virtuel
-  complet, avec `actions/cache` sur `.venv`.
+    on:
+      push:
+        branches: [main]
+      pull_request:
+        branches: [main]
 
-  ![Sans cache : téléchargement des paquets](docs/captures/etape11-sans-cache.png)
+    permissions:
+      contents: read
 
-  ![Avec cache, 2e passage : paquets servis depuis le cache](docs/captures/etape11-cache-2e-passage.png)
+    concurrency:
+      group: ci-${{ github.ref }}
+      cancel-in-progress: true
 
-- Preuve du blocage d'une PR en échec (étape 12) : test volontairement cassé sur une PR
-  approuvée. Les jobs de test échouent, et la fusion est bloquée malgré l'approbation : la CI
-  est désormais une condition de fusion, au même titre que la revue.
+    jobs:
+      lint:
+        name: Lint (ruff)
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - uses: actions/setup-python@v5
+            with:
+              python-version: "3.12"
+              cache: pip
+              cache-dependency-path: requirements-dev.txt
+          - run: pip install -r requirements-dev.txt
+          - run: ruff check .
 
-  ![Merge bloqué par les checks obligatoires](docs/captures/etape12-merge-bloque.png)
+      test:
+        name: Test (Python ${{ matrix.python-version }})
+        needs: lint
+        runs-on: ubuntu-latest
+        strategy:
+          fail-fast: false
+          matrix:
+            python-version: ["3.11", "3.12"]
+        steps:
+          - uses: actions/checkout@v4
+          - uses: actions/setup-python@v5
+            with:
+              python-version: ${{ matrix.python-version }}
+              cache: pip
+              cache-dependency-path: requirements-dev.txt
+          - run: pip install -r requirements-dev.txt
+          - run: pytest --junitxml=rapport-tests.xml
+          - name: Archiver le rapport JUnit
+            if: always()
+            uses: actions/upload-artifact@v4
+            with:
+              name: rapport-tests-${{ matrix.python-version }}
+              path: rapport-tests.xml
 
-- Difficultés rencontrées :
-  - Renommage du dossier local après création du venv : les scripts de `.venv/bin` contiennent
-    des chemins absolus, il a fallu recréer le venv. L'éditeur, resté ouvert sur l'ancien
-    chemin, enregistrait les modifications au mauvais endroit.
-  - Confusion entre le nom de la colonne SQL (`priority`) et le champ JSON (`priorite`), ce qui
-    a provoqué une `OperationalError: no such column` dans les tests.
-  - Commit créé par erreur sur une branche nommée `tests/test_tasks.py` ; récupéré sur
-    `feat/priorite-taches` avec `git cherry-pick`, puis branche supprimée.
-  - Un défaut de lint (W292, saut de ligne final manquant) est arrivé sur main avec la PR
-    « priorite », fusionnée avant la mise en place de la CI. Le premier pipeline l'a détecté
-    en quelques secondes ; il a été corrigé par un commit `style:`. C'est exactement le risque
-    que la CI obligatoire couvre.
-  - Revue Code Owners : avec un propriétaire unique sur `.github/workflows/`, l'auteur ne
-    pouvait pas faire valider ses propres modifications du pipeline. Résolu en ajoutant un
-    relecteur comme second propriétaire.
-  - Python 3.13 en local alors que le projet cible 3.11/3.12 ; la matrice CI couvre les deux
-    versions cibles.
+| Élément | Rôle |
+|---|---|
+| `on: push` et `pull_request` sur main | Le pipeline tourne sur chaque PR et après chaque fusion. |
+| `permissions: contents: read` | Moindre privilège : le token du workflow ne peut que lire le code. |
+| `concurrency` | Annule l'exécution en cours quand un nouveau commit arrive sur la même branche (étape 13). |
+| Job `lint`, puis `test` avec `needs: lint` | Si le lint échoue, les tests ne tournent pas : pas de temps de runner gaspillé sur du code déjà refusé. |
+| Matrice 3.11 / 3.12 | L'API est testée sur les deux versions supportées, en parallèle. |
+| `fail-fast: false` | Chaque version va au bout : on sait si un problème touche une seule version ou les deux. |
+| `cache: pip` | Les paquets téléchargés sont réutilisés d'une exécution à l'autre (étape 11). |
+| `upload-artifact` avec `if: always()` | Le rapport JUnit est conservé même en cas d'échec, c'est-à-dire quand on en a besoin. Un artefact par version. |
+| `name:` sur chaque job | Noms lisibles, utilisés comme checks obligatoires dans le ruleset. |
+
+### 7. Premier pipeline (étape 8)
+
+Première version : un seul job `test` (installation, ruff, pytest).
+
+- Durée totale du workflow : 14 s (exécution CI #2, PR #6) ; durée du job `test` : 10 s.
+- Durée de `pip install` : 3 s, soit environ 30 % du job. C'est l'étape la plus longue :
+  toutes les dépendances sont téléchargées à chaque exécution, car le runner démarre vierge.
+
+![Durée du workflow](docs/captures/etape8-duree-job.png)
+
+![Durée de pip install](docs/captures/etape8-duree-pip-install.png)
+
+![Étapes du job](docs/captures/etape8-vue-jobs.png)
+
+### 8. Analyse de l'échec volontaire (étape 9)
+
+- Modification : `test_health` attend `"status" == "ko"` au lieu de `"ok"` (PR #9).
+- Délai entre le push et la détection de l'échec : environ 15 secondes. L'exécution CI #4 a
+  duré 13 s au total, et le job `test` a signalé l'échec après 9 s.
+- Ligne des logs indiquant la cause :
+  `FAILED tests/test_tasks.py::test_health - AssertionError: assert 'ok' == 'ko'`.
+  Pytest indique le fichier, le test, la ligne fautive (`tests/test_tasks.py:4`) et l'écart
+  entre la valeur reçue (`ok`) et la valeur attendue (`ko`).
+- Retour au vert : `git revert HEAD` poussé, exécution CI #5 verte. Le revert ajoute un commit
+  d'annulation au lieu de réécrire l'historique, sans push forcé.
+- Pourquoi ce délai compte : le développeur apprend qu'il a cassé quelque chose en quelques
+  secondes, tant qu'il a encore la modification en tête. Corriger coûte alors quelques
+  minutes, contre des heures si le bug est découvert en recette ou en production, comme lors
+  des deux incidents du mois dernier, causés par du code jamais testé. Une boucle de retour
+  courte incite aussi l'équipe à pousser souvent, par petits incréments, plutôt que
+  d'accumuler des changements risqués.
+
+![Logs du test cassé](docs/captures/etape9-test-casse.png)
+
+![PR avec check en échec](docs/captures/etape9-fail.png)
+
+### 9. Pipeline industrialisé (étape 10)
+
+Le workflow est découpé en un job de lint et deux jobs de test (matrice), qui ne démarrent
+qu'après la réussite du lint. Chaque job de test publie son rapport JUnit comme artefact.
+
+![Graphe des jobs : lint puis matrice de tests](docs/captures/etape10-jobs-matrice.png)
+
+![Artefacts JUnit par version de Python](docs/captures/etape10-artefacts-junit.png)
+
+### 10. Cache pip (étape 11)
+
+Mesures sur le job `Test (Python 3.12)` :
+
+| Mesure | Durée `pip install` |
+|---|---|
+| Sans cache | 3 s |
+| Avec cache, 1er passage (cache vide, créé en fin de job) | 3 s |
+| Avec cache, 2e passage (cache restauré) | 3 s |
+
+Fonctionnement : en fin de job, `setup-python` sauvegarde le dossier des paquets téléchargés
+(`~/.cache/pip`) sous une clé calculée à partir du contenu de `requirements-dev.txt`. À
+l'exécution suivante, si ce fichier n'a pas changé, le cache est restauré et pip réutilise
+les paquets au lieu de les télécharger. Si une dépendance change, la clé change : le cache
+est reconstruit, sans risque d'utiliser une version périmée.
+
+Analyse : le cache fonctionne. Au second passage, pip affiche `Using cached ...` au lieu de
+`Downloading ...` pour chaque paquet. Le gain mesuré est pourtant nul, pour trois raisons :
+- le projet n'a qu'une dizaine de dépendances légères (quelques Mo au total), que les runners
+  GitHub, très bien connectés à PyPI, téléchargent en une fraction de seconde ;
+- seuls les paquets téléchargés sont en cache, pas l'environnement installé : pip doit
+  toujours résoudre les dépendances et installer chaque paquet, et c'est cette partie qui
+  occupe l'essentiel des 3 s ;
+- la restauration du cache a elle-même un coût, qui compense le téléchargement évité.
+
+Le cache reste pertinent : sur un projet avec des centaines de dépendances ou des paquets
+lourds (numpy, pandas, paquets à compiler), il évite des dizaines de secondes, voire des
+minutes, à chaque exécution, et protège le pipeline d'une indisponibilité temporaire de PyPI.
+Pour un gain réel ici, il faudrait mettre en cache l'environnement virtuel complet, avec
+`actions/cache` sur `.venv`.
+
+![Sans cache : téléchargement des paquets](docs/captures/etape11-sans-cache.png)
+
+![Avec cache, 2e passage : paquets servis depuis le cache](docs/captures/etape11-cache-2e-passage.png)
+
+### 11. Checks obligatoires (étape 12)
+
+Les trois jobs (`Lint (ruff)`, `Test (Python 3.11)`, `Test (Python 3.12)`) sont déclarés
+comme checks requis dans le ruleset, avec obligation d'être à jour par rapport à main.
+
+Preuve : un test a été volontairement cassé sur une PR approuvée. Les jobs de test échouent
+et la fusion est bloquée malgré l'approbation : la CI est désormais une condition de fusion,
+au même titre que la revue. Le test a ensuite été rétabli par `git revert`.
+
+![Merge bloqué par les checks obligatoires](docs/captures/etape12-merge-bloque.png)
+
+### 12. Badge et annulation des exécutions obsolètes (étape 13)
+
+- Badge CI en tête du README : l'état du pipeline sur main est visible d'un coup d'œil.
+- Bloc `concurrency` (groupe `ci-${{ github.ref }}`, `cancel-in-progress: true`) : quand un
+  nouveau commit arrive sur une branche, l'exécution en cours sur cette même branche est
+  annulée. On ne gaspille pas de minutes de runner sur un commit déjà dépassé, et le
+  résultat affiché correspond toujours au dernier commit.
+
+![Badge CI dans le README](docs/captures/etape13-badge.png)
+
+### 13. Difficultés rencontrées
+
+- Renommage du dossier local après création du venv : les scripts de `.venv/bin` contiennent
+  des chemins absolus, il a fallu recréer le venv. L'éditeur, resté ouvert sur l'ancien
+  chemin, enregistrait les modifications au mauvais endroit.
+- Confusion entre le nom de la colonne SQL (`priority`) et le champ JSON (`priorite`), ce qui a
+  provoqué une `OperationalError: no such column` dans les tests.
+- Commit créé par erreur sur une branche nommée `tests/test_tasks.py` ; récupéré sur
+  `feat/priorite-taches` avec `git cherry-pick`, puis branche supprimée.
+- Un défaut de lint (W292, saut de ligne final manquant) est arrivé sur main avec la PR
+  « priorite », fusionnée avant la mise en place de la CI. Le premier pipeline l'a détecté
+  en quelques secondes ; il a été corrigé par un commit `style:`. C'est exactement le risque
+  que la CI obligatoire couvre.
+- Revue Code Owners : avec un propriétaire unique sur `.github/workflows/`, l'auteur ne pouvait
+  pas faire valider ses propres modifications du pipeline. Résolu en ajoutant un relecteur
+  comme second propriétaire.
+- Python 3.13 en local alors que le projet cible 3.11/3.12 ; la matrice CI couvre les deux
+  versions cibles.
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
