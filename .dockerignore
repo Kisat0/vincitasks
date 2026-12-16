@@ -1,0 +1,9 @@
+.git
+.github
+.venv
+tests
+*.db
+__pycache__
+.pytest_cache
+rapport-tests.xml
+docs
