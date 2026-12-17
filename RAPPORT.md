@@ -1057,3 +1057,41 @@ Exécuté sur le code actuel, le pipeline échoue, comme attendu : la PR ne peut
 ![Alertes Semgrep dans Code scanning](docs/captures/j3-etape8-code-scanning.png)
 
 ![Résultats Semgrep détaillés](docs/captures/j3-etape8-semgrep.png)
+
+### Étape 9 – Correction des failles et tests de non-régression
+
+Méthode : chaque test de non-régression est écrit **avant** la correction (fichier
+`tests/test_security.py`), exécuté sur l'ancien code pour constater qu'il échoue, puis la
+faille est corrigée et le test repasse. Deux commits distincts (`test:` puis `fix:`)
+tracent cet ordre dans l'historique.
+
+| Faille | Test | Résultat sur l'ancien code |
+|---|---|---|
+| Injection SQL (`app/routes.py:71`) | `test_recherche_injection_sql_ne_renvoie_rien` : `?q=' OR '1'='1` ne doit renvoyer aucune tâche | **Échec** : la requête devient `LIKE '%' OR ...` et renvoie toutes les tâches, dont la « Tâche confidentielle » |
+| Désérialisation YAML (`app/routes.py:79`) | `test_import_yaml_objet_python_refuse` : un document `!!python/object/apply:os.system` doit être refusé (400) | **Échec** : réponse 201, et la commande `os.system` a réellement été exécutée sur le serveur |
+| Serveur de développement (`wsgi.py:6`) | `test_serveur_dev_sans_debug` : pas de `debug=True` | **Échec** |
+| Serveur de développement (`wsgi.py:6`) | `test_serveur_dev_pas_sur_toutes_les_interfaces` : pas de `0.0.0.0` | **Échec** |
+
+Deux tests vérifient en plus que l'usage normal n'est pas cassé par les corrections :
+`test_recherche_normale_fonctionne_toujours` et `test_import_yaml_valide_accepte`. Ils passent
+avant et après.
+
+Résultat sur l'ancien code : **4 échecs, 2 succès**.
+
+![Tests de sécurité en échec sur l'ancien code](docs/captures/j3-etape9-tests-echec.png)
+
+**Corrections**
+
+| Faille | Correction |
+|---|---|
+| Injection SQL | Requête paramétrée : `LIKE ?` avec la valeur `%{q}%` passée séparément. SQLite traite toujours `q` comme une donnée, jamais comme du SQL. |
+| Désérialisation YAML | `yaml.safe_load` au lieu de `yaml.load(..., Loader=yaml.Loader)` : seuls les types simples (listes, chaînes, nombres) sont acceptés. Un document invalide ou contenant un objet Python renvoie 400, et le document doit être une liste. |
+| Serveur de développement | `app.run(host="127.0.0.1", port=8000)` : écoute en local uniquement et sans `debug=True`, donc sans console de débogage exploitable à distance. En production, l'application est servie par gunicorn (Dockerfile), qui n'est pas concerné. |
+| Dependabot sans délai (Semgrep) | `cooldown: default-days: 7` sur les trois écosystèmes : une nouvelle version n'est proposée qu'après 7 jours, ce qui laisse le temps de détecter une version malveillante. |
+
+Résultat après correction : **15 tests passent** (9 existants et 6 de sécurité), et Bandit ne
+remonte plus aucune anomalie (« No issues identified »).
+
+![Tests de sécurité au vert après correction](docs/captures/j3-etape9-tests-succes.png)
+
+![Bandit sans anomalie](docs/captures/j3-etape9-bandit-ok.png)
