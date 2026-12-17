@@ -1,0 +1,12 @@
+# Exceptions aux contrôles de vulnérabilités (règle R8 de la PSSI)
+# Chaque exception : identifiant, justification, validation RSSI, expiration à 30 jours maximum.
+# Une exception expirée n'est plus appliquée par Trivy (option exp:).
+
+# --- EXCEPTION FICTIVE : démonstration du format, aucune vulnérabilité réelle n'est ignorée ---
+# Identifiant   : CVE-0000-00000 (fictif)
+# Composant     : exemple-lib 1.2.3
+# Justification : aucun correctif publié ; la fonction vulnérable n'est jamais appelée par
+#                 VinciTasks (analyse du code faite le 2026-12-17) ; suivi hebdomadaire du correctif.
+# Validé par    : RSSI VinciTasks, le 2026-12-17
+# Expiration    : 2027-01-16 (30 jours)
+CVE-0000-00000 exp:2027-01-16

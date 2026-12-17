@@ -1123,3 +1123,37 @@ contrôles de la PR sont au vert (CI, gitleaks, Bandit, SCA, Image).
 ![pip-audit sans vulnérabilité](docs/captures/j3-etape10-pip-audit-ok.png)
 
 ![Tous les contrôles au vert](docs/captures/j3-etape10-pr-verte.png)
+
+### Étape 11 – Exception documentée (`.trivyignore`)
+
+Après les mises à jour, aucune vulnérabilité HIGH ou CRITICAL ne reste sans correctif : aucune
+exception réelle n'est nécessaire. Une exception fictive (`CVE-0000-00000`, identifiant
+volontairement inexistant pour ne masquer aucune vraie vulnérabilité) montre le format exigé
+par la règle R8 :
+- identifiant et composant concernés ;
+- justification : absence de correctif et analyse de l'exploitabilité ;
+- validation : RSSI, avec la date ;
+- expiration : 30 jours maximum, appliquée **techniquement** par l'option `exp:` de Trivy.
+  À l'échéance, l'exception cesse d'être appliquée et le scan échoue de nouveau, ce qui
+  oblige à la réexaminer.
+
+  ### Étape 12 – Matrice de conformité PSSI
+
+| Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
+|---|---|---|---|---|
+| **R1** Aucun secret dans le code ni l'historique ; révocation sous 24 h | gitleaks sur tout l'historique ; hook pre-commit gitleaks ; secret scanning et push protection GitHub | `security.yml` (job `Secrets`, check requis) ; poste du développeur ; serveur GitHub | Logs et rapport SARIF de gitleaks ; `.gitleaksignore` daté ; commit refusé (capture) | La révocation sous 24 h est une procédure humaine (étape 2), pas un contrôle automatisé. gitleaks rate les secrets à faible entropie (`SECRET_KEY`) et ses règles varient selon les versions. Le pre-commit se contourne avec `--no-verify` (la CI reste le filet). |
+| **R2** Revue par une personne distincte et approbation tracée avant déploiement | Ruleset de main : PR obligatoire, 1 approbation, revue Code Owners, bypass vide ; environnement `production` : approbation obligatoire, « Prevent self-review », sans contournement admin | Ruleset GitHub ; `cd.yml` et `rollback.yml` (`environment: production`) | Historique des approbations de PR ; journal des déploiements approuvés (nom de l'approbateur) | Qualité de la revue non vérifiable : une approbation peut être donnée sans lecture réelle. Avec seulement deux relecteurs, une indisponibilité bloque les mises en production. |
+| **R3** Pas de vulnérabilité haute ou critique corrigeable en production | Trivy `fs` et `image` (HIGH, CRITICAL, `ignore-unfixed`, bloquant) ; pip-audit (bloquant) ; Dependabot | `security.yml` (jobs `SCA` et `Image`, checks requis) ; scan hebdomadaire (`schedule`) | Logs Trivy et pip-audit ; PR Dependabot | Une vulnérabilité publiée **après** le déploiement n'est détectée qu'au scan du lundi, sans blocage de ce qui tourne déjà. Les images déjà publiées sur GHCR ne sont pas rescannées. `ignore-unfixed` laisse passer les vulnérabilités sans correctif (conforme à R3, mais à surveiller). |
+| **R4** Analyse de sécurité à chaque modification ; anomalies moyennes et plus bloquantes | Bandit `--severity-level medium` (bloquant) ; Semgrep (`p/python`, `p/owasp-top-ten`) | `security.yml` sur chaque PR et chaque push sur main | Logs Bandit ; alertes Semgrep dans Security › Code scanning | **Partiellement couverte** : Semgrep n'est pas bloquant alors qu'il détecte des anomalies « Error » ; seul Bandit applique le seuil, et uniquement sur Python. Proposition : `semgrep scan --error --severity ERROR` en job requis. |
+| **R5** Image de base minimale maintenue, sans root, analysée avant publication | `python:3.12-slim`, multi-stage, UID 10001, `apt-get upgrade` ; scan Trivy de l'image | `Dockerfile` ; `security.yml` (job `Image`, check requis) | Logs Trivy ; test `id` (uid=10001) ; tailles comparées (jour 2) | **Partiellement couverte** : l'image scannée est construite dans `security.yml`, mais l'image **publiée** est reconstruite par `cd.yml` sans nouveau scan. Proposition : scanner avec Trivy dans le job `image` de `cd.yml`, entre la construction et le push. |
+| **R6** SBOM produit et conservé pour chaque version livrée | SBOM CycloneDX généré par Trivy | `security.yml` (job `Image`), artefact conservé 90 jours | Artefact `sbom-cyclonedx` | **Partiellement couverte** : le SBOM est produit par exécution de `security.yml`, pas pour chaque version taguée, et il expire au bout de 90 jours. Proposition : le générer dans `cd.yml` sur les tags `v*` et l'attacher à la release GitHub (conservation permanente). |
+| **R7** Moindre privilège ; secrets dans un gestionnaire dédié | `permissions: {}` puis droits par job ; `persist-credentials: false` ; actions épinglées par SHA ; secret `SECRET_KEY` dans l'environnement GitHub `production` | Tous les workflows ; Settings › Environments | Fichiers de workflow ; liste des droits par job (étape 5) | 11 actions encore référencées par tag (alertes Semgrep). Le secret d'environnement GitHub est un gestionnaire de secrets, mais pas un coffre dédié (rotation et audit limités) : un vrai coffre (Vault, Azure Key Vault) serait la cible. |
+| **R8** Dérogation justifiée, validée RSSI, 30 jours maximum | `.trivyignore` avec expiration automatique (`exp:`) ; `.gitleaksignore` daté | Racine du dépôt, lu par Trivy et gitleaks | Fichiers d'exceptions commentés et versionnés | La validation par le RSSI n'est pas imposée techniquement : n'importe quel contributeur peut proposer une exception. `.gitleaksignore` n'a pas d'expiration. Proposition : déclarer le RSSI propriétaire de ces fichiers dans `CODEOWNERS`, pour rendre son approbation obligatoire. |
+| **R9** Tests de sécurité dynamiques en recette avant production | **Non couverte** | – | – | Le test de fumée ne vérifie que la disponibilité et la version. Proposition : ajouter un scan DAST (OWASP ZAP baseline) après `deploy-recette`, bloquant pour `deploy-production`. C'est l'objet du jour 4. |
+| **R10** Journaux et preuves conservés au moins 90 jours | Rétention GitHub Actions (logs et artefacts) ; historique Code scanning ; historique des PR et des déploiements | Settings › Actions (rétention) ; `retention-days: 90` sur le SBOM | Logs d'exécution, artefacts, alertes Code scanning | 90 jours est à la fois le minimum exigé et le maximum de GitHub pour un dépôt public : aucune marge, et tout disparaît après. Proposition : exporter régulièrement logs et preuves vers un stockage externe d'archivage. |
+
+**Bilan** : 6 règles couvertes (R1, R2, R3, R7, R8, R10, avec les limites indiquées),
+3 partiellement couvertes (R4, R5, R6) et 1 non couverte (R9). Les contrôles bloquants
+empêchent la fusion de code non conforme, mais certaines exigences restent humaines
+(révocation, validation RSSI) ou portent sur ce qui se passe après le déploiement
+(nouvelles CVE, conservation à long terme).
