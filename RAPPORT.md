@@ -966,3 +966,40 @@ Limite : les autres actions (`docker/*`, `gitleaks/gitleaks-action`,
 `actions/upload-artifact`) restent référencées par tag. Le PDF n'exige que checkout et
 setup-python ; l'épinglage complet serait la cible, maintenu à jour par Dependabot
 (étape 6), qui sait mettre à jour les SHA.
+
+### Étape 6 – Dependabot
+
+`.github/dependabot.yml` surveille chaque semaine trois écosystèmes :
+- `pip` : les dépendances Python (`requirements.txt`, `requirements-dev.txt`) ;
+- `github-actions` : les actions utilisées dans les workflows, y compris celles épinglées par
+  SHA, que Dependabot sait mettre à jour en gardant la version en commentaire ;
+- `docker` : l'image de base `python:3.12-slim` du Dockerfile.
+
+Pour chaque mise à jour disponible, Dependabot ouvre une PR. Elle passe par les mêmes contrôles
+que toute autre modification : CI, scans de sécurité, revue. Les mises à jour ne sont donc
+jamais appliquées sans vérification.
+
+11 PR ouvertes automatiquement par Dependabot dès la fusion de la configuration (non fusionnées
+à ce stade, elles servent à l'étape 10) :
+
+| Écosystème | Dépendance | Version actuelle | Version proposée |
+|---|---|---|---|
+| pip | flask | 3.0.3 | 3.1.3 (CI en échec : 2 checks sur 3) |
+| pip | gunicorn | 22.0.0 | 27.0.1 |
+| pip | pyyaml | 6.0.2 | 6.0.4 |
+| pip | requests | 2.31.0 | 2.34.2 |
+| pip (dev) | ruff | 0.7.4 | 0.17.7 |
+| github-actions | actions/setup-python | 5.6.0 | 7.1.0 |
+| github-actions | actions/upload-artifact | 4 | 7 |
+| github-actions | docker/login-action | 3 | 4 |
+| github-actions | docker/setup-buildx-action | 3 | 4 |
+| github-actions | docker/metadata-action | 5 | 6 |
+| docker | python (image de base) | 3.12-slim | 3.15-slim |
+
+Chaque PR passe par la CI comme une modification humaine. La montée de Flask fait déjà échouer
+la CI : une mise à jour n'est pas sans risque, d'où l'intérêt de la faire passer par les mêmes
+contrôles. Les montées de version majeure (actions, image Python 3.12 vers 3.15) demandent une
+analyse avant fusion. Changer de version de Python, par exemple, sortirait de la matrice de
+test 3.11 / 3.12.
+
+![PR ouvertes par Dependabot](docs/captures/j3-etape6-dependabot-pr.png)
