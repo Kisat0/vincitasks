@@ -775,3 +775,99 @@ Pistes pour réduire ce temps :
   faudrait ajouter `platforms: linux/amd64,linux/arm64` au build.
 - Une première PR n'embarquait que le rapport : les scripts et le nouveau `cd.yml` n'avaient
   pas été créés, et le CD ne contenait que le job `image`.
+
+## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
+
+### Étape 1 – Inventaire des secrets
+
+`gitleaks git -v` : 30 commits analysés, 1 fuite détectée. `bandit -r app wsgi.py` :
+2 alertes B105.
+
+| Fichier et ligne | Valeur | Règle gitleaks | Alerte bandit | Vrai secret ou faux positif ? | Justification |
+|---|---|---|---|---|---|
+| `app/config.py:8` | `SECRET_KEY` | non détecté | B105 | Vrai secret | Clé de signature Flask : elle permet de forger des cookies de session. |
+| `app/config.py:9` | `STORAGE_ACCESS_KEY_ID` | non détecté | non détecté | Vrai secret | Identifiant de clé d'accès au stockage ; associé à la clé secrète, il donne accès au compte. |
+| `app/config.py:10` | `STORAGE_SECRET_ACCESS_KEY` | `generic-api-key` (commit `eee80d2`) | B105 | Vrai secret | Clé secrète d'accès au stockage, chaîne aléatoire à forte entropie (5,13). |
+
+Aucun faux positif : les trois valeurs sont des secrets écrits en dur dans un dépôt public,
+avec un commentaire « TODO : sortir ces valeurs du code ».
+
+Les deux outils ne trouvent pas les mêmes choses, parce qu'ils ne cherchent pas de la même
+façon :
+- gitleaks reconnaît des **valeurs** : des formats connus (clés AWS, jetons GitHub…) ou des
+  chaînes à forte entropie, et il parcourt **tout l'historique Git**. Il manque ici
+  `SECRET_KEY`, dont l'entropie est trop faible parce qu'elle ressemble à des mots, et
+  `AKIAZ7VINCITASKS0001`, qui ne respecte pas le format réel d'une clé AWS (les chiffres 0 et
+  1 n'y sont pas autorisés).
+- bandit reconnaît des **noms** : une chaîne affectée à une variable dont le nom évoque un
+  secret (`secret`, `password`, `token`…). Il ne regarde que le code actuel, pas
+  l'historique, et ne détecte pas `STORAGE_ACCESS_KEY_ID`, dont le nom ne contient aucun de
+  ces mots.
+
+Conclusion : aucun outil ne détecte à lui seul les trois secrets, et l'identifiant de clé
+échappe aux deux. Il faut combiner plusieurs outils, et ne pas considérer l'absence d'alerte
+comme une preuve d'absence de secret.
+
+bandit remonte aussi trois failles qui ne sont pas des secrets : B104 (`wsgi.py:6`, écoute sur
+toutes les interfaces avec `debug=True`), B608 (`app/routes.py:71`, injection SQL) et B506
+(`app/routes.py:79`, `yaml.load` non sûr). Elles sont traitées à l'étape 9.
+
+![Résultat de gitleaks sur l'historique](docs/captures/j3-etape1-gitleaks.png)
+
+![Résultat de bandit](docs/captures/j3-etape1-bandit.png)
+
+### Étape 2 – Procédure de remédiation (si les secrets étaient réels)
+
+Principe : un secret poussé dans un dépôt public doit être considéré comme compromis dès la
+première seconde. Le retirer du code ne suffit pas ; seule la révocation le neutralise.
+
+1. **Révoquer immédiatement, en premier** (délai PSSI R1 : 24 h maximum)
+   - désactiver la clé d'accès au stockage (`STORAGE_ACCESS_KEY_ID` et la clé secrète
+     associée) chez le fournisseur ;
+   - générer une nouvelle `SECRET_KEY` : toutes les sessions existantes sont invalidées, ce qui
+     est voulu, puisque l'ancienne clé permettait d'en forger.
+   On révoque avant de nettoyer le code : tant que la clé est active, chaque minute compte.
+
+2. **Remplacer** : créer les nouveaux secrets directement dans un gestionnaire de secrets
+   (secrets d'environnement GitHub, coffre-fort), jamais dans le code, puis redéployer
+   l'application avec ces nouvelles valeurs.
+
+3. **Retirer les secrets du code** : lecture par variables d'environnement (étape 3), et
+   publication d'une nouvelle image. Les images déjà publiées sur GHCR (1.0.0, 1.1.0, sha-*)
+   contiennent `app/config.py` avec les anciens secrets : elles sont elles aussi
+   compromises. La révocation les rend inoffensives, mais il faut les supprimer ou les
+   rendre privées.
+
+4. **Prévenir**
+   - le RSSI, immédiatement (incident de sécurité) ;
+   - le responsable du compte de stockage ou l'administrateur cloud, qui révoque et analyse ;
+   - le responsable de l'équipe, et le DPO si des données personnelles ont pu être
+     consultées (notification CNIL sous 72 h en cas de violation de données).
+
+5. **Vérifier l'absence d'usage frauduleux**, sur la période allant du premier commit exposé
+   (15/12/2026, 10:10 UTC) jusqu'à la révocation :
+   - journaux d'accès du fournisseur de stockage (de type CloudTrail) : appels faits avec la
+     clé, adresses IP inconnues, téléchargements massifs, ressources créées ;
+   - facturation : consommation anormale ;
+   - journaux applicatifs : sessions suspectes, qui auraient pu être forgées avec l'ancienne
+     `SECRET_KEY` ;
+   - GitHub : forks du dépôt, alertes de secret scanning.
+
+6. **Empêcher la récidive** : gitleaks en pre-commit et en CI, push protection GitHub
+   (étape 4), puis revue post-incident.
+
+**Faut-il réécrire l'historique Git ?** (avec `git filter-repo` ou BFG)
+- Avantages : le secret disparaît des futurs clones et de l'historique consultable ; les
+  scanners repassent au vert sans liste d'exceptions.
+- Risques : la réécriture change le SHA de tous les commits suivants. Cela casse les clones et
+  les branches des autres développeurs, les références des PR, la traçabilité (les tags
+  `v1.0.0`, `v1.1.0` et les images `sha-xxxxxxx` pointent vers des commits qui n'existeraient
+  plus), et cela impose un push forcé sur main, que notre ruleset interdit.
+- Ce que cela ne résout pas : le secret a déjà été copié (clones, forks, caches GitHub,
+  archives, robots qui scannent GitHub en continu, images Docker publiées). Réécrire
+  l'historique ne « dé-publie » rien.
+
+Décision : on ne réécrit pas l'historique. La révocation suffit à neutraliser les secrets ;
+les anciennes valeurs, devenues inutiles, restent dans l'historique et sont déclarées dans
+`.gitleaksignore` (étape 4) avec leur date de révocation. Dans un dépôt privé et peu
+partagé, la réécriture pourrait se discuter en complément de la révocation, jamais à sa place.
