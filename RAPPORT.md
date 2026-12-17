@@ -889,3 +889,46 @@ partagé, la réécriture pourrait se discuter en complément de la révocation,
 Vérification : les 9 tests passent toujours, et bandit ne signale plus aucune alerte B105.
 
 ![bandit sans alerte B105](docs/captures/j3-etape3-bandit-sans-b105.png)
+
+### Étape 4 – gitleaks en CI et en pre-commit
+
+**En CI** : workflow `.github/workflows/security.yml`, job `Secrets (gitleaks)`. Le checkout
+utilise `fetch-depth: 0` pour récupérer tout l'historique Git, et non le seul dernier commit :
+gitleaks peut ainsi analyser chaque commit passé, conformément à la règle R1 (aucun secret
+dans le code ni dans l'historique).
+
+**Pourquoi le job échoue alors que les secrets ont été retirés** : le retrait du secret crée un
+nouveau commit, mais l'ancien commit (`eee80d2`), qui l'a introduit, reste dans l'historique.
+gitleaks analyse tout l'historique, donc il retrouve toujours le secret. C'est le
+comportement attendu : un secret retiré du code n'est pas un secret effacé.
+
+![gitleaks détecte toujours le secret dans l'historique](docs/captures/j3-etape4-gitleaks-historique.png)
+
+Comme l'historique n'est pas réécrit (voir étape 2), le secret révoqué est déclaré dans
+`.gitleaksignore` par son empreinte, avec un commentaire indiquant sa date de révocation :
+
+    # STORAGE_SECRET_ACCESS_KEY (app/config.py:10) - révoqué le 2026-12-17
+    eee80d28abda82b0ae74f6722903ac8ac179f1d7:app/config.py:generic-api-key:10
+
+L'empreinte désigne un commit, un fichier, une règle et une ligne précis : seule cette
+occurrence est ignorée. Le même secret, s'il réapparaissait ailleurs ou dans un nouveau
+commit, serait à nouveau détecté. Ce fichier ne doit contenir que des secrets déjà révoqués.
+
+![gitleaks après déclaration du secret révoqué](docs/captures/j3-etape4-gitleaks-ignore.png)
+
+**En pre-commit** : `.pre-commit-config.yaml` avec le hook gitleaks, activé par
+`pre-commit install`. Le scan se fait sur la machine du développeur, avant même la création
+du commit : le secret ne quitte jamais le poste. C'est le contrôle le plus précoce (« shift
+left »), la CI restant le filet de sécurité si le hook est contourné ou absent.
+
+Test : un fichier contenant un faux jeton GitHub (`ghp_` suivi de 36 caractères) est refusé
+au commit (règle `github-pat`, entropie 4,97). gitleaks masque d'ailleurs la valeur
+(`REDACTED`) dans sa sortie.
+
+![Commit refusé par le hook pre-commit](docs/captures/j3-etape4-precommit-refuse.png)
+
+**Sur GitHub** : secret scanning et push protection activés. GitHub analyse le dépôt et bloque
+au moment du `git push` les secrets de formats connus. C'est une troisième couche, côté
+serveur, qui protège même un développeur sans hook pre-commit.
+
+![Secret scanning et push protection activés](docs/captures/j3-etape4-secret-scanning.png)

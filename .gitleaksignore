@@ -1,0 +1,5 @@
+# Secrets révoqués : présents dans l'historique Git, rendus inutilisables.
+# Ne jamais ajouter ici un secret encore actif.
+
+# STORAGE_SECRET_ACCESS_KEY (app/config.py:10) - révoqué le 2026-12-17
+eee80d28abda82b0ae74f6722903ac8ac179f1d7:app/config.py:generic-api-key:10
