@@ -932,3 +932,35 @@ au moment du `git push` les secrets de formats connus. C'est une troisième couc
 serveur, qui protège même un développeur sans hook pre-commit.
 
 ![Secret scanning et push protection activés](docs/captures/j3-etape4-secret-scanning.png)
+
+### Étape 5 – Durcissement des workflows
+
+Appliqué aux quatre workflows (`ci.yml`, `cd.yml`, `rollback.yml`, `security.yml`) :
+
+| Mesure | Mise en œuvre | Risque couvert |
+|---|---|---|
+| Moindre privilège | `permissions: {}` au niveau du workflow, puis droits explicites job par job | Un job compromis ne dispose que des droits dont il a besoin (règle R7). |
+| `persist-credentials: false` | Sur chaque `actions/checkout`, aucun job ne poussant de code | Par défaut, le jeton est conservé dans `.git/config` après le checkout ; une étape ou une dépendance malveillante pourrait le lire et l'utiliser. |
+| Épinglage par SHA | `actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0` et `actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0` | Un tag (`v4`) peut être déplacé vers un autre code, par exemple si le dépôt de l'action est compromis ; un SHA de commit est immuable. La version en commentaire garde la lisibilité. |
+| Pas d'expression dans `run:` | Aucun `${{ github.event... }}` dans une commande ; toutes les valeurs dynamiques (`needs.*`, `inputs.*`, `steps.*`) passent par `env:` | Injection de commandes : un titre de PR ou une saisie contenant du shell serait sinon exécuté tel quel par le runner. |
+
+Droits par job :
+
+| Workflow | Job | Permissions |
+|---|---|---|
+| `ci.yml` | `lint`, `test` | `contents: read` |
+| `cd.yml` | `image` | `contents: read`, `packages: write` |
+| `cd.yml` | `deploy-recette`, `deploy-production` | `contents: read`, `packages: read` |
+| `cd.yml` | `release` | `contents: write` |
+| `rollback.yml` | `rollback` | `contents: read`, `packages: read` |
+| `security.yml` | `secrets` | `contents: read`, `pull-requests: read` |
+
+Vérification : `grep` ne trouve plus aucune référence `@v4` ou `@v5` pour ces deux actions,
+ni aucun `github.event` dans les workflows.
+
+![Actions épinglées par SHA](docs/captures/j3-etape5-epinglage-sha.png)
+
+Limite : les autres actions (`docker/*`, `gitleaks/gitleaks-action`,
+`actions/upload-artifact`) restent référencées par tag. Le PDF n'exige que checkout et
+setup-python ; l'épinglage complet serait la cible, maintenu à jour par Dependabot
+(étape 6), qui sait mettre à jour les SHA.
