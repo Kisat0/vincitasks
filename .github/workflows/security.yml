@@ -41,7 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Analyse Semgrep
-        run: semgrep scan --config p/python --config p/owasp-topten --sarif --output semgrep.sarif
+        run: semgrep scan --config p/python --config p/owasp-top-ten --metrics=off --sarif --output semgrep.sarif
       - name: Publier les résultats dans Code scanning
         if: always()
         uses: github/codeql-action/upload-sarif@v3
@@ -80,7 +80,7 @@ jobs:
         run: pip-audit -r requirements.txt
       - name: Trivy (système de fichiers)
         if: always()
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -100,7 +100,7 @@ jobs:
       - name: Construire l'image
         run: docker build -t vincitasks:scan .
       - name: Trivy (image)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: vincitasks:scan
@@ -109,7 +109,7 @@ jobs:
           exit-code: "1"
       - name: Générer le SBOM (CycloneDX)
         if: always()
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: vincitasks:scan
