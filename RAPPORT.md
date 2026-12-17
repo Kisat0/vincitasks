@@ -12,7 +12,7 @@ Dépôt : https://github.com/Kisat0/vincitasks
 | Branche main protégée | Ruleset `protection-main` : PR obligatoire, 1 approbation, revue Code Owners, checks CI requis, push forcé et suppression interdits, aucun contournement | Captures étapes 3, 4 et 12 |
 | Règles de contribution | `CODEOWNERS` et modèle de PR | Contenu ci-dessous |
 | PR « priorite » | Conventional Commits, 3 tests, revue avec commentaire | Détail section 5 |
-| Pipeline CI | 2 jobs (lint, test), `needs`, matrice 3.11/3.12, permissions minimales, artefact JUnit, cache pip, `concurrency` | Workflow complet ci-dessous, captures étapes 8 à 13 |
+| Pipeline CI | 2 jobs (lint, test), `needs`, matrice 3.11/3.12, permissions minimales, artefact JUnit, cache pip, `concurrency` | Section 6, captures étapes 8 à 13 |
 
 ### 1. Vérification locale du code de départ
 
@@ -83,67 +83,15 @@ local a ensuite été annulé avec `git reset --hard origin/main`.
   `test: ajout des tests du champ priorite`.
 - PR ouverte avec le modèle rempli, relue en commentaire avant fusion.
 
-### 6. Workflow CI final
+### 6. Workflow CI
 
-`.github/workflows/ci.yml` :
-
-    name: CI
-
-    on:
-      push:
-        branches: [main]
-      pull_request:
-        branches: [main]
-
-    permissions:
-      contents: read
-
-    concurrency:
-      group: ci-${{ github.ref }}
-      cancel-in-progress: true
-
-    jobs:
-      lint:
-        name: Lint (ruff)
-        runs-on: ubuntu-latest
-        steps:
-          - uses: actions/checkout@v4
-          - uses: actions/setup-python@v5
-            with:
-              python-version: "3.12"
-              cache: pip
-              cache-dependency-path: requirements-dev.txt
-          - run: pip install -r requirements-dev.txt
-          - run: ruff check .
-
-      test:
-        name: Test (Python ${{ matrix.python-version }})
-        needs: lint
-        runs-on: ubuntu-latest
-        strategy:
-          fail-fast: false
-          matrix:
-            python-version: ["3.11", "3.12"]
-        steps:
-          - uses: actions/checkout@v4
-          - uses: actions/setup-python@v5
-            with:
-              python-version: ${{ matrix.python-version }}
-              cache: pip
-              cache-dependency-path: requirements-dev.txt
-          - run: pip install -r requirements-dev.txt
-          - run: pytest --junitxml=rapport-tests.xml
-          - name: Archiver le rapport JUnit
-            if: always()
-            uses: actions/upload-artifact@v4
-            with:
-              name: rapport-tests-${{ matrix.python-version }}
-              path: rapport-tests.xml
+Fichier complet : `.github/workflows/ci.yml` dans le dépôt (version finale durcie au jour 3,
+voir l'étape 5 du jour 3).
 
 | Élément | Rôle |
 |---|---|
 | `on: push` et `pull_request` sur main | Le pipeline tourne sur chaque PR et après chaque fusion. |
-| `permissions: contents: read` | Moindre privilège : le token du workflow ne peut que lire le code. |
+| Permissions minimales | Le token du workflow ne peut que lire le code (`contents: read`). |
 | `concurrency` | Annule l'exécution en cours quand un nouveau commit arrive sur la même branche (étape 13). |
 | Job `lint`, puis `test` avec `needs: lint` | Si le lint échoue, les tests ne tournent pas : pas de temps de runner gaspillé sur du code déjà refusé. |
 | Matrice 3.11 / 3.12 | L'API est testée sur les deux versions supportées, en parallèle. |
@@ -280,7 +228,7 @@ au même titre que la revue. Le test a ensuite été rétabli par `git revert`.
 |---|---|---|
 | Image Docker | Multi-stage, `python:3.12-slim`, non root (UID 10001), gunicorn, `APP_VERSION`, `HEALTHCHECK` | Dockerfile ci-dessous, captures étape 2 |
 | Publication | GHCR, tags `sha-<commit>` et semver, cache de build `type=gha` | Captures étapes 3 et 4 |
-| Permissions minimales | `permissions: {}` par défaut, droits accordés job par job, aucun secret en clair | Workflows complets ci-dessous |
+| Permissions minimales | `permissions: {}` par défaut, droits accordés job par job, aucun secret en clair | Tableau des jobs, étape 6 |
 | Environnements | Recette automatique, production avec approbation obligatoire et sans contournement | Captures étapes 5 et 7 |
 | Déploiement | Par digest, test de fumée vérifiant la version, résumé traçable | Captures étape 7 |
 | Release | `v1.1.0` publiée automatiquement après la production | Captures étape 8 |
@@ -288,7 +236,7 @@ au même titre que la revue. Le test a ensuite été rétabli par `git revert`.
 
 ### Étapes 1 et 2 – Dockerfile et test local
 
-`Dockerfile` :
+`Dockerfile` (la ligne `apt-get upgrade` a été ajoutée au jour 3, étape 10) :
 
     # Étape 1 : installation des dépendances
     FROM python:3.12-slim AS build
@@ -307,6 +255,7 @@ au même titre que la revue. Le test a ensuite été rétabli par `git revert`.
     COPY --from=build /install /usr/local
     COPY app ./app
     COPY wsgi.py .
+    RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
     RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin vincitasks
     USER 10001
     EXPOSE 8000
@@ -349,141 +298,8 @@ l'utilisateur non root `vincitasks` (UID 10001).
 
 ### Étape 3 – Publication de l'image depuis le pipeline
 
-Workflow `.github/workflows/cd.yml`, déclenché sur push dans main et sur les tags `v*.*.*`
-(version finale, après les étapes 6 et 8) :
-
-    name: CD
-
-    on:
-      push:
-        branches: [main]
-        tags: ["v*.*.*"]
-
-    permissions: {}
-
-    jobs:
-      image:
-        name: Image
-        runs-on: ubuntu-latest
-        permissions:
-          contents: read
-          packages: write
-        outputs:
-          version: ${{ steps.meta.outputs.version }}
-          image: ${{ steps.ref.outputs.image }}
-        steps:
-          - uses: actions/checkout@v4
-
-          - uses: docker/setup-buildx-action@v3
-
-          - uses: docker/login-action@v3
-            with:
-              registry: ghcr.io
-              username: ${{ github.actor }}
-              password: ${{ secrets.GITHUB_TOKEN }}
-
-          - id: meta
-            uses: docker/metadata-action@v5
-            with:
-              images: ghcr.io/${{ github.repository }}
-              tags: |
-                type=sha
-                type=semver,pattern={{version}}
-
-          - id: build
-            uses: docker/build-push-action@v6
-            with:
-              context: .
-              push: true
-              tags: ${{ steps.meta.outputs.tags }}
-              labels: ${{ steps.meta.outputs.labels }}
-              build-args: |
-                APP_VERSION=${{ steps.meta.outputs.version }}
-              cache-from: type=gha
-              cache-to: type=gha,mode=max
-
-          - id: ref
-            name: Référence immuable de l'image
-            env:
-              DIGEST: ${{ steps.build.outputs.digest }}
-            run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}" >> "$GITHUB_OUTPUT"
-
-      deploy-recette:
-        name: Déploiement recette
-        needs: image
-        runs-on: ubuntu-latest
-        environment: recette
-        permissions:
-          contents: read
-          packages: read
-        steps:
-          - uses: actions/checkout@v4
-
-          - uses: docker/login-action@v3
-            with:
-              registry: ghcr.io
-              username: ${{ github.actor }}
-              password: ${{ secrets.GITHUB_TOKEN }}
-
-          - name: Déployer par digest
-            run: bash scripts/deploy.sh recette "${{ needs.image.outputs.image }}"
-
-          - name: Test de fumée
-            run: bash scripts/smoke-test.sh "${{ needs.image.outputs.version }}"
-
-      deploy-production:
-        name: Déploiement production
-        needs: [image, deploy-recette]
-        runs-on: ubuntu-latest
-        environment: production
-        permissions:
-          contents: read
-          packages: read
-        steps:
-          - uses: actions/checkout@v4
-
-          - uses: docker/login-action@v3
-            with:
-              registry: ghcr.io
-              username: ${{ github.actor }}
-              password: ${{ secrets.GITHUB_TOKEN }}
-
-          - name: Déployer par digest
-            run: bash scripts/deploy.sh production "${{ needs.image.outputs.image }}"
-
-          - name: Test de fumée
-            run: bash scripts/smoke-test.sh "${{ needs.image.outputs.version }}"
-
-          - name: Résumé du déploiement
-            env:
-              IMAGE: ${{ needs.image.outputs.image }}
-              VERSION: ${{ needs.image.outputs.version }}
-            run: |
-              {
-                echo "## Déploiement en production"
-                echo ""
-                echo "| Élément | Valeur |"
-                echo "|---|---|"
-                echo "| Image | \`${IMAGE}\` |"
-                echo "| Version | ${VERSION} |"
-                echo "| Commit | \`${GITHUB_SHA}\` |"
-                echo "| Auteur | ${GITHUB_ACTOR} |"
-              } >> "$GITHUB_STEP_SUMMARY"
-
-      release:
-        name: Release
-        needs: deploy-production
-        if: startsWith(github.ref, 'refs/tags/v')
-        runs-on: ubuntu-latest
-        permissions:
-          contents: write
-        steps:
-          - uses: actions/checkout@v4
-
-          - name: Créer la release GitHub
-            run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
-            env:
-              GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+Fichier complet : `.github/workflows/cd.yml` dans le dépôt (version finale durcie au jour 3).
+Déclenché sur push dans main et sur les tags `v*.*.*`.
 
 Job `image` :
 - permissions limitées à `contents: read` et `packages: write`, avec `permissions: {}` au
@@ -568,8 +384,9 @@ Jobs du workflow `cd.yml` :
   checkout des scripts. Ils ne peuvent ni modifier le code ni publier d'image.
 - La production ne démarre qu'après la réussite de la recette (`needs`) et l'approbation
   d'un relecteur (environnement `production`).
-- Le résumé de déploiement passe les valeurs par des variables `env:` au lieu de les injecter
-  directement dans le script, pour se protéger d'une injection de commandes.
+- Toutes les valeurs dynamiques (sorties de jobs, version) passent par des variables `env:`
+  au lieu d'être injectées directement dans les commandes, pour se protéger d'une injection
+  de commandes.
 
 ### Étape 7 – Déroulé complet
 
@@ -603,6 +420,7 @@ fumée et publie un résumé traçable : image, version, commit et auteur.
 
 Job `release` ajouté au workflow CD :
 - exécuté uniquement sur un tag de version (`if: startsWith(github.ref, 'refs/tags/v')`) ;
+  sur un simple merge dans main, il est ignoré (« skipped ») ;
 - placé après `deploy-production` : une release n'est publiée qu'une fois la version
   réellement en production ;
 - seul job avec `contents: write`, nécessaire pour créer la release ; les autres jobs restent
@@ -635,83 +453,7 @@ fusionnées.
 
 ### Étape 9 – Workflow de retour arrière
 
-`.github/workflows/rollback.yml` :
-
-    name: Rollback production
-
-    on:
-      workflow_dispatch:
-        inputs:
-          version:
-            description: "Version à redéployer (ex. 1.0.0)"
-            required: true
-            type: string
-
-    permissions: {}
-
-    jobs:
-      rollback:
-        name: Rollback production
-        runs-on: ubuntu-latest
-        environment: production
-        permissions:
-          contents: read
-          packages: read
-        steps:
-          - uses: actions/checkout@v4
-
-          - name: Valider le format de la version
-            env:
-              VERSION: ${{ inputs.version }}
-            run: |
-              if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                echo "::error::Version invalide : '${VERSION}' (format attendu : X.Y.Z)"
-                exit 1
-              fi
-
-          - uses: docker/login-action@v3
-            with:
-              registry: ghcr.io
-              username: ${{ github.actor }}
-              password: ${{ secrets.GITHUB_TOKEN }}
-
-          - name: Tirer l'image demandée
-            id: img
-            env:
-              VERSION: ${{ inputs.version }}
-            run: |
-              IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
-              if ! docker pull "$IMAGE"; then
-                echo "::error::L'image ${IMAGE} n'existe pas sur GHCR"
-                exit 1
-              fi
-              DIGEST_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
-              echo "image=${DIGEST_REF}" >> "$GITHUB_OUTPUT"
-
-          - name: Déployer
-            env:
-              IMAGE: ${{ steps.img.outputs.image }}
-            run: bash scripts/deploy.sh production "$IMAGE"
-
-          - name: Test de fumée
-            env:
-              VERSION: ${{ inputs.version }}
-            run: bash scripts/smoke-test.sh "$VERSION"
-
-          - name: Résumé du retour arrière
-            env:
-              IMAGE: ${{ steps.img.outputs.image }}
-              VERSION: ${{ inputs.version }}
-            run: |
-              {
-                echo "## Retour arrière en production"
-                echo ""
-                echo "| Élément | Valeur |"
-                echo "|---|---|"
-                echo "| Version restaurée | ${VERSION} |"
-                echo "| Image | \`${IMAGE}\` |"
-                echo "| Déclenché par | ${GITHUB_ACTOR} |"
-              } >> "$GITHUB_STEP_SUMMARY"
+Fichier complet : `.github/workflows/rollback.yml` dans le dépôt.
 
 - déclenché manuellement (`workflow_dispatch`) avec une entrée obligatoire `version` ;
 - exécuté dans l'environnement `production` : un retour arrière est une mise en production
@@ -774,9 +516,28 @@ Pistes pour réduire ce temps :
   `docker buildx imagetools inspect`, sans télécharger l'image. Pour supporter ARM, il
   faudrait ajouter `platforms: linux/amd64,linux/arm64` au build.
 - Une première PR n'embarquait que le rapport : les scripts et le nouveau `cd.yml` n'avaient
-  pas été créés, et le CD ne contenait que le job `image`.
+  pas été créés, et le CD ne contenait que le job `image`. Corrigé dans une PR dédiée.
+  Leçon : vérifier le contenu d'une PR (onglet Files changed) avant de la fusionner.
+- En test local, le premier `curl` échouait (`Connection reset by peer`) car il partait avant
+  le démarrage de gunicorn. Même phénomène dans le pipeline, absorbé par la boucle de
+  tentatives du test de fumée.
+- L'option « Allow administrators to bypass » était cochée par défaut sur l'environnement
+  production : désactivée pour que le propriétaire du dépôt ne puisse pas contourner
+  l'approbation.
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
+
+### Synthèse
+
+| Objectif | Mise en œuvre | Preuve |
+|---|---|---|
+| Inventaire et remédiation des secrets | gitleaks et bandit ; procédure (révocation d'abord, pas de réécriture d'historique) | Étapes 1 et 2 |
+| Secrets externalisés | Variables d'environnement, secret d'environnement GitHub `production` | Étape 3 |
+| Détection des secrets | gitleaks en CI (historique complet) et en pre-commit, push protection | Étape 4 |
+| Workflows durcis | Permissions par job, `persist-credentials: false`, épinglage par SHA | Étape 5 |
+| Pipeline de sécurité | Semgrep (SARIF), Bandit, pip-audit, Trivy, SBOM, contrôles obligatoires | Étapes 7 et 8 |
+| Remédiation | 3 failles corrigées avec tests (échec puis succès), dépendances et image mises à jour | Étapes 9 et 10 |
+| Conformité | Exception documentée, matrice PSSI R1 à R10 | Étapes 11 et 12 |
 
 ### Étape 1 – Inventaire des secrets
 
@@ -798,17 +559,16 @@ façon :
   chaînes à forte entropie, et il parcourt **tout l'historique Git**. En local, il manque
   `SECRET_KEY`, dont l'entropie est trop faible parce qu'elle ressemble à des mots, ainsi que
   l'identifiant `AKIA…0001`. Les règles changent selon les versions : la version locale
-  (8.xx) attend un format AWS strict qui exclut les chiffres 0 et 1, alors que la version
-  utilisée en CI (8.24.3) les accepte et détecte cet identifiant. Un même outil peut donc
-  donner des résultats différents selon sa version.
+  attend un format AWS strict qui exclut les chiffres 0 et 1, alors que la version utilisée
+  en CI (8.24.3) les accepte et détecte cet identifiant. Un même outil peut donc donner des
+  résultats différents selon sa version.
 - bandit reconnaît des **noms** : une chaîne affectée à une variable dont le nom évoque un
   secret (`secret`, `password`, `token`…). Il ne regarde que le code actuel, pas
   l'historique, et ne détecte pas `STORAGE_ACCESS_KEY_ID`, dont le nom ne contient aucun de
   ces mots.
 
-Conclusion : aucun outil ne détecte à lui seul les trois secrets, et l'identifiant de clé
-échappe aux deux. Il faut combiner plusieurs outils, et ne pas considérer l'absence d'alerte
-comme une preuve d'absence de secret.
+Conclusion : aucun outil ne détecte à lui seul les trois secrets en local. Il faut combiner
+plusieurs outils, et ne pas considérer l'absence d'alerte comme une preuve d'absence de secret.
 
 bandit remonte aussi trois failles qui ne sont pas des secrets : B104 (`wsgi.py:6`, écoute sur
 toutes les interfaces avec `debug=True`), B608 (`app/routes.py:71`, injection SQL) et B506
@@ -906,8 +666,8 @@ comportement attendu : un secret retiré du code n'est pas un secret effacé.
 
 ![gitleaks détecte toujours le secret dans l'historique](docs/captures/j3-etape4-gitleaks-historique.png)
 
-Comme l'historique n'est pas réécrit (voir étape 2), le secret révoqué est déclaré dans
-`.gitleaksignore` par son empreinte, avec un commentaire indiquant sa date de révocation :
+Comme l'historique n'est pas réécrit (voir étape 2), les secrets révoqués sont déclarés dans
+`.gitleaksignore` par leur empreinte, avec un commentaire indiquant leur date de révocation :
 
     # STORAGE_SECRET_ACCESS_KEY (app/config.py:10) - révoqué le 2026-12-17
     eee80d28abda82b0ae74f6722903ac8ac179f1d7:app/config.py:generic-api-key:10
@@ -956,6 +716,8 @@ Droits par job :
 | `cd.yml` | `release` | `contents: write` |
 | `rollback.yml` | `rollback` | `contents: read`, `packages: read` |
 | `security.yml` | `secrets` | `contents: read`, `pull-requests: read` |
+| `security.yml` | `sast` | `contents: read`, `security-events: write` |
+| `security.yml` | `bandit`, `sca`, `image` | `contents: read` |
 
 Vérification : `grep` ne trouve plus aucune référence `@v4` ou `@v5` pour ces deux actions,
 ni aucun `github.event` dans les workflows.
@@ -963,9 +725,26 @@ ni aucun `github.event` dans les workflows.
 ![Actions épinglées par SHA](docs/captures/j3-etape5-epinglage-sha.png)
 
 Limite : les autres actions (`docker/*`, `gitleaks/gitleaks-action`,
-`actions/upload-artifact`) restent référencées par tag. Le PDF n'exige que checkout et
-setup-python ; l'épinglage complet serait la cible, maintenu à jour par Dependabot
-(étape 6), qui sait mettre à jour les SHA.
+`actions/upload-artifact`, `github/codeql-action/upload-sarif`) restent référencées par tag
+(seule `trivy-action` a aussi été épinglée par SHA). Le PDF n'exige que checkout et
+setup-python ; l'épinglage complet serait la cible, maintenu à jour par Dependabot, qui sait
+mettre à jour les SHA.
+
+### Étape 6 – Dependabot
+
+`.github/dependabot.yml` surveille chaque semaine trois écosystèmes : `pip` (dépendances
+Python), `github-actions` (actions des workflows, y compris celles épinglées par SHA) et
+`docker` (image de base du Dockerfile). Chaque mise à jour arrive sous forme de PR, soumise
+aux mêmes contrôles que toute modification (CI, scans, revue).
+
+11 PR ouvertes dès l'activation, dont flask 3.0.3 → 3.1.3, requests 2.31.0 → 2.34.2,
+pyyaml 6.0.2 → 6.0.4, cinq actions (setup-python, upload-artifact, docker/*) et l'image
+`python` 3.12-slim → 3.15-slim. Elles n'ont pas été fusionnées telles quelles : elles ont
+servi de base à l'étape 10. La PR Flask échouait d'ailleurs en CI (voir étape 10), et le
+passage à Python 3.15 sortirait de la matrice de test 3.11 / 3.12 : une mise à jour se vérifie
+avant d'être acceptée.
+
+![PR ouvertes par Dependabot](docs/captures/j3-etape6-dependabot-pr.png)
 
 ### Étape 7 – Pipeline de sécurité (`security.yml`)
 
@@ -1020,7 +799,7 @@ Exécuté sur le code actuel, le pipeline échoue, comme attendu : la PR ne peut
 | Trivy image | CVE-2026-124851 | libzstd1 | HIGH | zstd : divulgation d'informations ; corrigé en 1.5.7+dfsg-1+deb13u1 |
 | Trivy image | CVE-2026-150246 | login.defs, passwd | HIGH | shadow-utils : élévation de privilèges locale ; corrigé en 1:4.17.5-0+deb13u1 |
 | Trivy fs | – | `requirements.txt` | – | Aucune vulnérabilité HIGH ou CRITICAL |
-| gitleaks | – | Historique Git | – | Aucun secret non déclaré : le secret révoqué est couvert par `.gitleaksignore` |
+| gitleaks | – | Historique Git | – | Aucun secret non déclaré : les secrets révoqués sont couverts par `.gitleaksignore` |
 
 **Analyse**
 - **Trois familles de problèmes, trois outils** : les failles du code (Bandit, Semgrep), les
@@ -1137,7 +916,16 @@ par la règle R8 :
   À l'échéance, l'exception cesse d'être appliquée et le scan échoue de nouveau, ce qui
   oblige à la réexaminer.
 
-  ### Étape 12 – Matrice de conformité PSSI
+Contenu de `.trivyignore` :
+
+    # Identifiant   : CVE-0000-00000 (fictif)
+    # Composant     : exemple-lib 1.2.3
+    # Justification : aucun correctif publié ; fonction vulnérable jamais appelée par VinciTasks
+    # Validé par    : RSSI VinciTasks, le 2026-12-17
+    # Expiration    : 2027-01-16 (30 jours)
+    CVE-0000-00000 exp:2027-01-16
+
+### Étape 12 – Matrice de conformité PSSI
 
 | Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
 |---|---|---|---|---|
@@ -1157,3 +945,19 @@ par la règle R8 :
 empêchent la fusion de code non conforme, mais certaines exigences restent humaines
 (révocation, validation RSSI) ou portent sur ce qui se passe après le déploiement
 (nouvelles CVE, conservation à long terme).
+
+### Difficultés rencontrées
+
+- Le rapport lui-même a déclenché gitleaks en CI : l'identifiant de clé y avait été recopié en
+  clair. Valeurs masquées, empreinte ajoutée à `.gitleaksignore`. Leçon : on ne recopie jamais
+  une valeur secrète dans une documentation ; et c'est la preuve que la CI rattrape ce que
+  l'humain laisse passer.
+- gitleaks local et gitleaks en CI n'avaient pas la même version, donc pas les mêmes règles :
+  il faudrait aligner les versions (`rev` du pre-commit et version de la CI).
+- L'ensemble Semgrep `p/owasp-topten` de l'énoncé n'existe pas (HTTP 404, code de sortie 7 sans
+  message, la sortie étant redirigée vers le SARIF) : le nom correct est `p/owasp-top-ten`.
+  Diagnostiqué en relançant Semgrep en local avec `--verbose`.
+- `aquasecurity/trivy-action@0.28.0` introuvable : les tags portent désormais un préfixe `v`.
+  Version `v0.36.0` épinglée par SHA.
+
+## Jour 4 – DAST, non-régression, performance du pipeline
