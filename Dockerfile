@@ -1,11 +1,11 @@
 # Étape 1 : installation des dépendances
-FROM python:3.12-slim AS build
+FROM python:3.13-slim AS build
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # Étape 2 : image finale
-FROM python:3.12-slim
+FROM python:3.13-slim
 ARG APP_VERSION=dev
 ENV APP_VERSION=${APP_VERSION} \
     VINCITASKS_DB=/tmp/vincitasks.db \
