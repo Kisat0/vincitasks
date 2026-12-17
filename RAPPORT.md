@@ -1095,3 +1095,31 @@ remonte plus aucune anomalie (« No issues identified »).
 ![Tests de sécurité au vert après correction](docs/captures/j3-etape9-tests-succes.png)
 
 ![Bandit sans anomalie](docs/captures/j3-etape9-bandit-ok.png)
+
+### Étape 10 – Mise à jour des dépendances et de l'image
+
+| Paquet | Avant | Après | Raison |
+|---|---|---|---|
+| Flask | 3.0.3 | 3.1.3 | PYSEC-2026-2151 |
+| Werkzeug | 3.0.3 | 3.1.9 | 7 vulnérabilités, dont la plus récente est corrigée en 3.1.9 |
+| Jinja2 | 3.1.4 | 3.1.6 | 3 vulnérabilités |
+| requests | 2.31.0 | 2.34.2 | 3 vulnérabilités (version proposée par Dependabot) |
+| PyYAML | 6.0.2 | 6.0.4 | Mise à jour de correctif proposée par Dependabot |
+| gunicorn | 22.0.0 | 22.0.0 | Aucune vulnérabilité connue ; pas de changement de version majeure sans nécessité |
+
+La PR Dependabot de Flask échouait en CI parce qu'elle ne montait que Flask : Flask 3.1
+exige Werkzeug 3.1 ou plus, alors que Werkzeug restait figé en 3.0.3. Les deux paquets ont
+été montés ensemble. Une PR Dependabot ne se fusionne donc pas à l'aveugle : la CI est ce
+qui révèle ce genre d'incompatibilité.
+
+Image : les 11 vulnérabilités HIGH venaient du système Debian de l'image de base, et toutes
+avaient un correctif publié. Ajout dans l'étape finale du Dockerfile de
+`apt-get update && apt-get upgrade -y`, puis suppression du cache de paquets pour ne pas
+alourdir l'image. Les correctifs de sécurité Debian sont ainsi appliqués à chaque construction.
+
+Résultat : les 15 tests passent, pip-audit ne remonte plus aucune vulnérabilité, et tous les
+contrôles de la PR sont au vert (CI, gitleaks, Bandit, SCA, Image).
+
+![pip-audit sans vulnérabilité](docs/captures/j3-etape10-pip-audit-ok.png)
+
+![Tous les contrôles au vert](docs/captures/j3-etape10-pr-verte.png)
