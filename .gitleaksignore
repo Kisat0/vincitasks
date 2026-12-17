@@ -1,0 +1,11 @@
+# Secrets révoqués : présents dans l'historique Git, rendus inutilisables.
+# Ne jamais ajouter ici un secret encore actif.
+
+# STORAGE_SECRET_ACCESS_KEY (app/config.py:10) - révoqué le 2026-12-17
+eee80d28abda82b0ae74f6722903ac8ac179f1d7:app/config.py:generic-api-key:10
+
+# STORAGE_ACCESS_KEY_ID (app/config.py:9) - révoqué le 2026-12-17
+eee80d28abda82b0ae74f6722903ac8ac179f1d7:app/config.py:aws-access-token:9
+
+# Même identifiant recopié par erreur dans RAPPORT.md - révoqué le 2026-12-17, valeur masquée depuis
+8da0d4be232836b7821f995848f7c58151d11066:RAPPORT.md:aws-access-token:800
