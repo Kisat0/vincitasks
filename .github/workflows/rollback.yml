@@ -52,6 +52,7 @@ jobs:
       - name: Déployer
         env:
           IMAGE: ${{ steps.img.outputs.image }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: bash scripts/deploy.sh production "$IMAGE"
 
       - name: Test de fumée

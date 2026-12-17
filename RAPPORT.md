@@ -871,3 +871,21 @@ Décision : on ne réécrit pas l'historique. La révocation suffit à neutralis
 les anciennes valeurs, devenues inutiles, restent dans l'historique et sont déclarées dans
 `.gitleaksignore` (étape 4) avec leur date de révocation. Dans un dépôt privé et peu
 partagé, la réécriture pourrait se discuter en complément de la révocation, jamais à sa place.
+
+### Étape 3 – Externalisation des secrets
+
+- `app/config.py` : chaque valeur en dur est remplacée par `os.environ.get("NOM", "")`. Le code
+  ne contient plus aucun secret ; une variable absente donne une chaîne vide.
+- Secret d'environnement `SECRET_KEY` créé dans l'environnement GitHub `production`, avec une
+  nouvelle valeur aléatoire de 64 caractères hexadécimaux (`secrets.token_hex(32)`). Seuls les
+  jobs qui déclarent `environment: production` peuvent la lire, et seulement après
+  l'approbation du déploiement. Le job recette n'y a pas accès.
+- `scripts/deploy.sh` : `docker run ... -e SECRET_KEY` transmet au conteneur la variable du même
+  nom, sans que la valeur n'apparaisse dans la commande. GitHub masque en plus automatiquement
+  les secrets dans les logs.
+- `cd.yml` (job `deploy-production`) et `rollback.yml` : la variable est injectée par `env:`
+  depuis `secrets.SECRET_KEY`, uniquement dans l'étape de déploiement.
+
+Vérification : les 9 tests passent toujours, et bandit ne signale plus aucune alerte B105.
+
+![bandit sans alerte B105](docs/captures/j3-etape3-bandit-sans-b105.png)
