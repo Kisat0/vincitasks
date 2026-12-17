@@ -795,10 +795,12 @@ avec un commentaire « TODO : sortir ces valeurs du code ».
 Les deux outils ne trouvent pas les mêmes choses, parce qu'ils ne cherchent pas de la même
 façon :
 - gitleaks reconnaît des **valeurs** : des formats connus (clés AWS, jetons GitHub…) ou des
-  chaînes à forte entropie, et il parcourt **tout l'historique Git**. Il manque ici
-  `SECRET_KEY`, dont l'entropie est trop faible parce qu'elle ressemble à des mots, et
-  `AKIAZ7VINCITASKS0001`, qui ne respecte pas le format réel d'une clé AWS (les chiffres 0 et
-  1 n'y sont pas autorisés).
+  chaînes à forte entropie, et il parcourt **tout l'historique Git**. En local, il manque
+  `SECRET_KEY`, dont l'entropie est trop faible parce qu'elle ressemble à des mots, ainsi que
+  l'identifiant `AKIA…0001`. Les règles changent selon les versions : la version locale
+  (8.xx) attend un format AWS strict qui exclut les chiffres 0 et 1, alors que la version
+  utilisée en CI (8.24.3) les accepte et détecte cet identifiant. Un même outil peut donc
+  donner des résultats différents selon sa version.
 - bandit reconnaît des **noms** : une chaîne affectée à une variable dont le nom évoque un
   secret (`secret`, `password`, `token`…). Il ne regarde que le code actuel, pas
   l'historique, et ne détecte pas `STORAGE_ACCESS_KEY_ID`, dont le nom ne contient aucun de
