@@ -966,3 +966,132 @@ Limite : les autres actions (`docker/*`, `gitleaks/gitleaks-action`,
 `actions/upload-artifact`) restent référencées par tag. Le PDF n'exige que checkout et
 setup-python ; l'épinglage complet serait la cible, maintenu à jour par Dependabot
 (étape 6), qui sait mettre à jour les SHA.
+
+### Étape 7 – Pipeline de sécurité (`security.yml`)
+
+Déclencheurs : push sur main, PR vers main, chaque lundi à 6 h (`cron: "0 6 * * 1"`, pour
+détecter les nouvelles CVE même sans modification du code) et déclenchement manuel.
+Cinq jobs en parallèle, `permissions: {}` par défaut et droits accordés job par job :
+
+| Job | Outil | Ce qu'il analyse | Bloquant | Permissions |
+|---|---|---|---|---|
+| `Secrets (gitleaks)` | gitleaks | Tout l'historique Git | Oui | `contents: read`, `pull-requests: read` |
+| `SAST (Semgrep)` | Semgrep (`p/python`, `p/owasp-top-ten`) | Code source ; résultats SARIF envoyés dans Code scanning | Non (rapport) | `contents: read`, `security-events: write` |
+| `Bandit` | Bandit (`--severity-level medium`) | Code Python | Oui | `contents: read` |
+| `SCA (pip-audit, Trivy)` | pip-audit, Trivy `fs` (HIGH, CRITICAL, `ignore-unfixed`) | Dépendances déclarées | Oui | `contents: read` |
+| `Image (Trivy, SBOM)` | Trivy `image` (mêmes seuils), SBOM CycloneDX | Image Docker construite : système et paquets | Oui | `contents: read` |
+
+- Le SBOM est généré même si le scan échoue (`if: always()`) et conservé 90 jours comme
+  artefact (règles R6 et R10).
+- Dans le job SCA, Trivy s'exécute même si pip-audit a échoué (`if: always()`), pour avoir les
+  deux résultats.
+- Semgrep est non bloquant : sans `--error`, il termine toujours en succès. Ses résultats sont
+  consultables dans Security › Code scanning.
+
+### Étape 8 – Contrôles obligatoires et problèmes détectés
+
+Les jobs `Secrets (gitleaks)`, `Bandit`, `SCA (pip-audit, Trivy)` et `Image (Trivy, SBOM)` sont
+ajoutés aux status checks requis du ruleset de main, en plus des jobs de CI.
+
+![Checks requis](docs/captures/j3-etape8-checks-requis.png)
+
+Exécuté sur le code actuel, le pipeline échoue, comme attendu : la PR ne peut pas être fusionnée.
+
+![PR bloquée par les contrôles de sécurité](docs/captures/j3-etape8-pr-bloquee.png)
+
+**Problèmes détectés**
+
+| Outil | Règle ou CVE | Fichier ou composant | Sévérité | Description |
+|---|---|---|---|---|
+| Bandit | B104 (CWE-605) | `wsgi.py:6` | Moyenne | Serveur de développement sur `0.0.0.0` avec `debug=True` : la console de débogage permet l'exécution de code à distance |
+| Bandit | B608 (CWE-89) | `app/routes.py:71` | Moyenne | Injection SQL : paramètre `q` concaténé dans la requête |
+| Bandit | B506 (CWE-20) | `app/routes.py:79` | Moyenne | `yaml.load` avec `yaml.Loader` : désérialisation non sûre, exécution de code possible |
+| Semgrep | `tainted-sql-string` | `app/routes.py:71` | Error | Injection SQL : donnée de la requête HTTP utilisée dans une chaîne SQL (même faille que Bandit B608) |
+| Semgrep | `avoid-pyyaml-load` | `app/routes.py:79` | Error | Désérialisation YAML non sûre (même faille que Bandit B506) |
+| Semgrep | `avoid_app_run_with_bad_host` | `wsgi.py:6` | Warning | Serveur Flask exposé sur `0.0.0.0` (même faille que Bandit B104) |
+| Semgrep | `github-actions-mutable-action-tag` (11 alertes) | `cd.yml` (6), `security.yml` (3), `ci.yml` (1), `rollback.yml` (1) | Warning | Actions référencées par un tag modifiable (`docker/*`, `upload-artifact`, `gitleaks-action`, `upload-sarif`) au lieu d'un SHA |
+| Semgrep | `dependabot-missing-cooldown` (3 alertes) | `.github/dependabot.yml:3, 8, 13` | Medium | Aucun délai d'attente avant de proposer une nouvelle version |
+| pip-audit | PYSEC-2026-2151 | flask 3.0.3 | non fournie | Corrigé en 3.1.3 |
+| pip-audit | PYSEC-2026-1860, -2044, -2045, -2046, -2320, -3417, -4312 | werkzeug 3.0.3 | non fournie | Corrigé en 3.1.9 |
+| pip-audit | PYSEC-2026-1471, -1472, -1475 | jinja2 3.1.4 | non fournie | Corrigé en 3.1.6 |
+| pip-audit | PYSEC-2026-1872, -1873, -2275 | requests 2.31.0 | non fournie | Corrigé en 2.33.0 |
+| Trivy image | CVE-2026-136270 | libc-bin, libc6 (Debian 13.8) | HIGH | glibc : élévation de privilèges ; corrigé en 2.41-12+deb13u6 |
+| Trivy image | CVE-2026-107494, CVE-2026-124709 | libssl3t64, openssl, openssl-provider-legacy | HIGH | OpenSSL : déni de service (QUIC) ; corrigé en 3.5.10-1~deb13u1 |
+| Trivy image | CVE-2026-124851 | libzstd1 | HIGH | zstd : divulgation d'informations ; corrigé en 1.5.7+dfsg-1+deb13u1 |
+| Trivy image | CVE-2026-150246 | login.defs, passwd | HIGH | shadow-utils : élévation de privilèges locale ; corrigé en 1:4.17.5-0+deb13u1 |
+| Trivy fs | – | `requirements.txt` | – | Aucune vulnérabilité HIGH ou CRITICAL |
+| gitleaks | – | Historique Git | – | Aucun secret non déclaré : le secret révoqué est couvert par `.gitleaksignore` |
+
+**Analyse**
+- **Trois familles de problèmes, trois outils** : les failles du code (Bandit, Semgrep), les
+  dépendances vulnérables (pip-audit) et le système de l'image (Trivy). Aucun outil ne voit
+  tout.
+- **Semgrep recoupe Bandit sur les trois failles du code**, avec une meilleure précision pour
+  l'injection SQL : il suit la donnée depuis la requête HTTP jusqu'à la requête SQL (analyse
+  « taint »), là où Bandit repère seulement une chaîne SQL construite par concaténation
+  (confiance « Low »).
+- **Semgrep analyse aussi la configuration du pipeline**, ce que Bandit ne fait pas :
+  - 11 actions encore référencées par un tag modifiable. Cela confirme la limite relevée à
+    l'étape 5 : seules `checkout` et `setup-python` ont été épinglées par SHA.
+  - Dependabot sans délai d'attente (`cooldown`) : une version publiée à l'instant est proposée
+    immédiatement. Or les attaques de la chaîne d'approvisionnement reposent souvent sur une
+    version malveillante publiée puis retirée en quelques heures ou jours ; un délai de
+    quelques jours laisse le temps à la communauté de la détecter.
+- **pip-audit trouve 14 vulnérabilités** (25 lignes, dont plusieurs doublons) dans 4 paquets,
+  **là où Trivy n'en trouve aucune** sur les mêmes paquets, que ce soit dans
+  `requirements.txt` ou dans l'image. Trivy est configuré pour ne garder que HIGH et CRITICAL
+  (règle R3), et les vulnérabilités Python relèvent de sévérités inférieures ; pip-audit
+  n'applique aucun filtre de sévérité. Les deux outils utilisent aussi des bases différentes
+  (base PyPI et OSV pour pip-audit, base Aqua pour Trivy). La combinaison est donc plus sûre
+  que chacun pris seul.
+- **Les 11 vulnérabilités de l'image viennent toutes de l'image de base** (Debian 13.8), et non
+  du code de l'application. Toutes ont un correctif publié : elles ne relèvent donc pas d'une
+  exception, mais d'une mise à jour de l'image (étape 10).
+- **pyyaml n'est pas vulnérable en tant que bibliothèque** : le problème est l'usage qui en est
+  fait (`yaml.Loader`). Seule l'analyse du code (Bandit, Semgrep) le détecte, pas l'analyse des
+  dépendances.
+- Les résultats Semgrep sont visibles dans Security › Code scanning (17 alertes ouvertes sur la
+  PR #29), ce qui donne une trace consultable et suivie dans le temps, contrairement à un
+  simple log.
+
+![Alertes Semgrep dans Code scanning](docs/captures/j3-etape8-code-scanning.png)
+
+![Résultats Semgrep détaillés](docs/captures/j3-etape8-semgrep.png)
+
+### Étape 9 – Correction des failles et tests de non-régression
+
+Méthode : chaque test de non-régression est écrit **avant** la correction (fichier
+`tests/test_security.py`), exécuté sur l'ancien code pour constater qu'il échoue, puis la
+faille est corrigée et le test repasse. Deux commits distincts (`test:` puis `fix:`)
+tracent cet ordre dans l'historique.
+
+| Faille | Test | Résultat sur l'ancien code |
+|---|---|---|
+| Injection SQL (`app/routes.py:71`) | `test_recherche_injection_sql_ne_renvoie_rien` : `?q=' OR '1'='1` ne doit renvoyer aucune tâche | **Échec** : la requête devient `LIKE '%' OR ...` et renvoie toutes les tâches, dont la « Tâche confidentielle » |
+| Désérialisation YAML (`app/routes.py:79`) | `test_import_yaml_objet_python_refuse` : un document `!!python/object/apply:os.system` doit être refusé (400) | **Échec** : réponse 201, et la commande `os.system` a réellement été exécutée sur le serveur |
+| Serveur de développement (`wsgi.py:6`) | `test_serveur_dev_sans_debug` : pas de `debug=True` | **Échec** |
+| Serveur de développement (`wsgi.py:6`) | `test_serveur_dev_pas_sur_toutes_les_interfaces` : pas de `0.0.0.0` | **Échec** |
+
+Deux tests vérifient en plus que l'usage normal n'est pas cassé par les corrections :
+`test_recherche_normale_fonctionne_toujours` et `test_import_yaml_valide_accepte`. Ils passent
+avant et après.
+
+Résultat sur l'ancien code : **4 échecs, 2 succès**.
+
+![Tests de sécurité en échec sur l'ancien code](docs/captures/j3-etape9-tests-echec.png)
+
+**Corrections**
+
+| Faille | Correction |
+|---|---|
+| Injection SQL | Requête paramétrée : `LIKE ?` avec la valeur `%{q}%` passée séparément. SQLite traite toujours `q` comme une donnée, jamais comme du SQL. |
+| Désérialisation YAML | `yaml.safe_load` au lieu de `yaml.load(..., Loader=yaml.Loader)` : seuls les types simples (listes, chaînes, nombres) sont acceptés. Un document invalide ou contenant un objet Python renvoie 400, et le document doit être une liste. |
+| Serveur de développement | `app.run(host="127.0.0.1", port=8000)` : écoute en local uniquement et sans `debug=True`, donc sans console de débogage exploitable à distance. En production, l'application est servie par gunicorn (Dockerfile), qui n'est pas concerné. |
+| Dependabot sans délai (Semgrep) | `cooldown: default-days: 7` sur les trois écosystèmes : une nouvelle version n'est proposée qu'après 7 jours, ce qui laisse le temps de détecter une version malveillante. |
+
+Résultat après correction : **15 tests passent** (9 existants et 6 de sécurité), et Bandit ne
+remonte plus aucune anomalie (« No issues identified »).
+
+![Tests de sécurité au vert après correction](docs/captures/j3-etape9-tests-succes.png)
+
+![Bandit sans anomalie](docs/captures/j3-etape9-bandit-ok.png)
